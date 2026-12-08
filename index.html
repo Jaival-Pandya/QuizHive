@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QuizHive — Learn by Competing</title>
+<style>
+/* ---------- Pastel Minimalism + Glassmorphism ---------- */
+:root{
+  --lav:#e6e0f8; --mint:#d8f3e6; --peach:#fdeadb; --sky:#ddeef9; --rose:#fbe3e8;
+  --ink:#3a3a45; --ink-soft:#8a8a99;
+  --glass:rgba(255,255,255,.55);
+  --glass-border:rgba(255,255,255,.75);
+}
+*{margin:0;padding:0;box-sizing:border-box;font-family:'Segoe UI',system-ui,-apple-system,sans-serif}
+body{
+  min-height:100vh;color:var(--ink);
+  background:linear-gradient(135deg,var(--lav) 0%,var(--sky) 35%,var(--mint) 70%,var(--peach) 100%);
+  background-attachment:fixed;
+}
+/* soft pastel blobs */
+body::before,body::after{
+  content:"";position:fixed;border-radius:50%;filter:blur(90px);z-index:-1;opacity:.55;
+}
+body::before{width:420px;height:420px;background:var(--rose);top:-120px;left:-120px}
+body::after{width:380px;height:380px;background:var(--mint);bottom:-100px;right:-100px}
+
+.wrap{max-width:960px;margin:0 auto;padding:24px 16px 90px}
+
+/* glass button */
+.gbtn{
+  display:inline-flex;align-items:center;gap:8px;justify-content:center;
+  padding:12px 26px;border-radius:16px;border:1px solid var(--glass-border);
+  background:var(--glass);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  color:var(--ink);font-size:15px;font-weight:600;cursor:pointer;
+  box-shadow:0 4px 20px rgba(120,120,180,.12), inset 0 1px 0 rgba(255,255,255,.8);
+  transition:transform .15s ease, box-shadow .15s ease;
+}
+.gbtn:hover{transform:translateY(-2px);box-shadow:0 8px 28px rgba(120,120,180,.2), inset 0 1px 0 rgba(255,255,255,.9)}
+.gbtn:active{transform:translateY(0)}
+.gbtn.primary{background:linear-gradient(135deg,rgba(230,224,248,.85),rgba(221,238,249,.85))}
+.gbtn.small{padding:8px 16px;font-size:13px;border-radius:12px}
+.gbtn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+
+.card{
+  background:var(--glass);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border:1px solid var(--glass-border);border-radius:20px;
+  box-shadow:0 6px 30px rgba(130,130,190,.1), inset 0 1px 0 rgba(255,255,255,.7);
+  padding:22px;
+}
+h1{font-size:26px;font-weight:700}
+h2{font-size:18px;font-weight:600;margin-bottom:12px}
+.muted{color:var(--ink-soft);font-size:14px}
+input,textarea,select{
+  width:100%;padding:12px 14px;border-radius:12px;font-size:15px;color:var(--ink);
+  border:1px solid rgba(255,255,255,.9);background:rgba(255,255,255,.6);outline:none;
+  transition:box-shadow .15s ease;
+}
+input:focus,textarea:focus{box-shadow:0 0 0 3px rgba(190,180,240,.35)}
+label{font-size:13px;font-weight:600;color:var(--ink-soft);display:block;margin:14px 0 6px}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.center{text-align:center}
+.mt{margin-top:16px}.mb{margin-bottom:16px}
+
+/* nav */
+nav{
+  display:flex;gap:8px;justify-content:center;margin:22px 0;flex-wrap:wrap;
+  position:sticky;top:12px;z-index:10;
+}
+nav .gbtn{border-radius:999px}
+nav .gbtn.active{background:linear-gradient(135deg,rgba(216,243,230,.9),rgba(221,238,249,.9));box-shadow:0 6px 22px rgba(120,160,200,.25)}
+
+/* leaderboard */
+.lb-row{
+  display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:14px;margin-bottom:8px;
+  background:rgba(255,255,255,.45);border:1px solid rgba(255,255,255,.7);
+}
+.lb-row.me{background:linear-gradient(135deg,rgba(230,224,248,.7),rgba(221,238,249,.7));border-color:#fff}
+.rank{font-size:16px;font-weight:700;width:34px;text-align:center}
+.avatar{
+  width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-weight:700;color:#fff;font-size:15px;flex-shrink:0;
+}
+.pts{margin-left:auto;font-weight:700;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;padding:3px 12px;border-radius:999px;font-size:12px;font-weight:600;background:rgba(255,255,255,.7);border:1px solid rgba(255,255,255,.9)}
+.host-pill{background:linear-gradient(135deg,var(--peach),var(--rose));border:none}
+
+/* quiz */
+.opt{
+  display:block;width:100%;text-align:left;padding:14px 16px;margin-bottom:10px;border-radius:14px;
+  border:1px solid rgba(255,255,255,.8);background:rgba(255,255,255,.55);
+  font-size:15px;color:var(--ink);cursor:pointer;transition:all .15s ease;
+}
+.opt:hover:not(:disabled){background:rgba(255,255,255,.85);transform:translateX(3px)}
+.opt.correct{background:linear-gradient(135deg,rgba(216,243,230,.95),rgba(221,238,249,.95));border-color:#9fdcbd;font-weight:600}
+.opt.wrong{background:linear-gradient(135deg,rgba(251,227,232,.95),rgba(253,234,219,.95));border-color:#f2b8c6}
+.timerbar{height:8px;border-radius:99px;background:rgba(255,255,255,.6);overflow:hidden;margin-bottom:18px}
+.timerbar>div{height:100%;border-radius:99px;background:linear-gradient(90deg,var(--lav),var(--mint));transition:width 1s linear}
+
+/* votes */
+.vote-item{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:14px;background:rgba(255,255,255,.5);border:1px solid rgba(255,255,255,.75);margin-bottom:10px}
+.vote-bar{flex:1;height:10px;border-radius:99px;background:rgba(255,255,255,.7);overflow:hidden}
+.vote-bar>div{height:100%;background:linear-gradient(90deg,var(--sky),var(--lav));border-radius:99px;transition:width .4s ease}
+
+/* notes */
+.note{background:rgba(255,255,255,.5);border:1px solid rgba(255,255,255,.75);border-radius:14px;padding:14px;margin-bottom:10px}
+.note-title{font-weight:600;margin-bottom:4px}
+
+.toast{
+  position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(80px);
+  padding:12px 22px;border-radius:14px;background:var(--glass);backdrop-filter:blur(14px);
+  border:1px solid var(--glass-border);box-shadow:0 8px 30px rgba(120,120,180,.25);
+  font-size:14px;font-weight:600;transition:transform .3s ease;z-index:99;
+}
+.toast.show{transform:translateX(-50%) translateY(0)}
+.hidden{display:none!important}
+.report-banner{background:linear-gradient(135deg,rgba(253,234,219,.8),rgba(251,227,232,.8));}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ================= STATE ================= */
+const LS='quizhive_v1';
+let S=load();
+function load(){try{return JSON.parse(localStorage.getItem(LS))||null}catch(e){return null}}
+function save(){localStorage.setItem(LS,JSON.stringify(S))}
+function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2600)}
+function rnd(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function hash(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
+function seedStr(){return S.community.code+'|'+S.community.todayTopic+'|'+todayKey()}
+function todayKey(){return new Date().toISOString().slice(0,10)}
+function weekKey(){const d=new Date();const onejan=new Date(d.getFullYear(),0,1);const wk=Math.ceil((((d-onejan)/86400000)+onejan.getDay()+1)/7);return d.getFullYear()+'-W'+wk}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+const AV_COLORS=['#b8a9e8','#8fd0b5','#f2b28c','#e88fa8','#8fbde8','#e8cf8f'];
+const AV=c=>AV_COLORS[c%AV_COLORS.length];
+const TOPICS=['Mathematics','Physics','Computer Science','Biology','Chemistry','Geography','History','Economics','English Vocabulary','Aptitude & Logic'];
+
+/* Question bank — in production this comes from the AI API; identical for everyone via date seed */
+const BANK={
+'Mathematics':[['What is 12 × 8?',['86','96','104','88'],1],['Derivative of x²?',['2x','x','x²','2'],0],['√144 = ?',['10','14','12','16'],2],['Sum of angles in a triangle?',['160°','180°','200°','90°'],1],['15% of 200?',['25','30','35','20'],1],['Next prime after 7?',['9','11','13','10'],1],['log₁₀(1000)=?',['2','3','10','100'],1],['Area of circle radius 3? (πr²)',['9π','6π','3π','27π'],0],['Solve: x+5=12',['5','6','7','8'],2],['HCF of 12 and 18?',['3','6','9','2'],1],['0! equals?',['0','1','undefined','∞'],1],['Slope of y=3x+2?',['2','5','3','x'],2],['Perimeter of square side 7?',['14','28','49','21'],1],['20% of 50?',['10','12','15','8'],0],['(-3)² = ?',['-9','9','6','-6'],1],['Cube root of 27?',['9','3','6','27'],1],['sin 30° = ?',['1','½','√3/2','0'],1],['7! = ?',['5040','40320','720','35280'],0],['Mean of 4,8,6?',['5','6','7','8'],1],['Decimal of 3/4?',['0.34','0.75','0.5','0.25'],1]],
+'Physics':[['SI unit of force?',['Joule','Newton','Watt','Pascal'],1],['Speed of light ≈?',['3×10⁶ m/s','3×10⁸ m/s','3×10¹⁰ m/s','3×10⁵ m/s'],1],['Formula of kinetic energy?',['mv','½mv²','mgh','ma'],1],['Unit of electric current?',['Volt','Ohm','Ampere','Watt'],2],['Acceleration due to gravity ≈?',['9.8 m/s²','8.9 m/s²','10.8 m/s²','7.6 m/s²'],0],['Law: F = ma is whose law?',['Newton','Ohm','Hooke','Kepler'],0],['Work = ?',['F×d','F/d','F+d','F−d'],0],['SI unit of power?',['Joule','Newton','Watt','Ampere'],2],['Which is a scalar?',['Velocity','Force','Speed','Acceleration'],2],['Unit of frequency?',['Hertz','Decibel','Tesla','Volt'],0],['Ohm\'s law: V = ?',['I/R','IR','I+R','R/I'],1],['Momentum = ?',['m/v','mv','m+v','v/m'],1],['Heat transfers through vacuum by?',['Conduction','Convection','Radiation','Friction'],2],['Density = ?',['m×V','m/V','V/m','m−V'],1],['Refractive index relates to?',['Sound','Light','Heat','Magnetism'],1],['Which has highest speed in vacuum?',['Sound','Light','Air','Water'],1],['SI unit of pressure?',['Newton','Pascal','Bar','Joule'],1],['Energy of moving object?',['Potential','Kinetic','Thermal','Nuclear'],1],['Gravity on Moon vs Earth?',['Same','1/6th','2×','Half'],1],['Inertia depends on?',['Speed','Mass','Shape','Color'],1]],
+'Computer Science':[['Binary of 5?',['101','110','111','100'],0],['CPU stands for?',['Central Processing Unit','Computer Personal Unit','Central Program Unit','Core Processing Utility'],0],['HTML is a?',['Language','Protocol','Browser','Database'],0],['O(n) means?',['Constant','Linear','Quadratic','Log'],1],['RAM is?',['Volatile','Non-volatile','Permanent','Optical'],0],['HTTP default port?',['80','443','21','8080'],0],['Which is not an OS?',['Linux','Oracle','Windows','MacOS'],1],['SQL used for?',['Styling','Databases','Networking','Gaming'],1],['1 byte = ?',['4 bits','8 bits','16 bits','2 bits'],1],['Loop that runs at least once?',['for','while','do-while','foreach'],2],['CSS stands for?',['Computer Style Sheets','Cascading Style Sheets','Creative Style System','Colorful Style Sheets'],1],['JavaScript is?',['Compiled only','Interpreted','Assembly','Markup'],1],['Git is a?',['Editor','Version control','Browser','DBMS'],1],['IPv4 address size?',['16-bit','32-bit','64-bit','128-bit'],1],['Which is a NoSQL DB?',['MySQL','MongoDB','PostgreSQL','Oracle'],1],['Recursion is?',['Loop','Function calling itself','Class','Array'],1],['Stack follows?',['FIFO','LIFO','LILO','Random'],1],['JSON stands for?',['JavaScript Object Notation','Java Standard Output Network','Java Source Open Network','None'],0],['Compiler does?',['Runs code line-by-line','Translates whole program','Stores data','Manages memory'],1],['DNS translates?',['IP to MAC','Domain to IP','Email to IP','MAC to IP'],1]],
+'Biology':[['Powerhouse of cell?',['Nucleus','Mitochondria','Ribosome','Golgi'],1],['DNA shape?',['Single strand','Double helix','Triple','Ring'],1],['Photosynthesis makes?',['CO₂','Oxygen','Nitrogen','Hydrogen'],1],['Human blood cells: RBC carries?',['Food','Oxygen','Waste','Hormones'],1],['Largest organ?',['Heart','Skin','Liver','Brain'],1],['Plants need for photosynthesis?',['Nitrogen','Sunlight','Sound','Soil color'],1],['Unit of heredity?',['Cell','Gene','Tissue','Organ'],1],['Normal body temperature?',['37°C','40°C','35°C','42°C'],0],['Vitamin from sunlight?',['A','B12','C','D'],3],['Bones in adult human?',['206','306','186','226'],0],['Kidney function?',['Pump blood','Filter blood','Digest food','Store bile'],1],['Smallest blood cells?',['RBC','WBC','Platelets','Plasma'],2],['Insects have legs?',['4','6','8','10'],1],['Chlorophyll color?',['Red','Green','Yellow','Blue'],1],['Vaccines build?',['Antibodies','Enzymes','Hormones','Cells'],0],['Brain part for balance?',['Cerebrum','Cerebellum','Medulla','Thalamus'],1],['Water % in human body ≈?',['50%','60-70%','90%','30%'],1],['Digestion starts in?',['Stomach','Mouth','Intestine','Esophagus'],1],['Oxygen enters blood in?',['Heart','Lungs','Liver','Kidney'],1],['Antibiotics kill?',['Viruses','Bacteria','Both','Neither'],1]],
+'Chemistry':[['Chemical symbol of gold?',['Gd','Au','Ag','Go'],1],['pH of pure water?',['6','7','8','5'],1],['H₂O is?',['Hydrogen peroxide','Water','Salt','Acid'],1],['Atomic number of carbon?',['6','12','14','8'],0],['Gas most abundant in air?',['Oxygen','Nitrogen','CO₂','Hydrogen'],1],['Acid turns litmus?',['Blue','Red','Green','Black'],1],['NaCl is?',['Sugar','Salt','Baking soda','Chalk'],1],['Element O is?',['Osmium','Oxygen','Ozone','Opium'],1],['Molar mass of CO₂?',['44 g/mol','22 g/mol','32 g/mol','12 g/mol'],0],['Noble gases group?',['1','18','2','17'],1],['HCl is?',['Base','Acid','Salt','Metal'],1],['Rusting needs?',['Only water','Only air','Water + air','Heat only'],2],['Electron charge?',['+1','0','−1','+2'],2],['Catalyst effect?',['Consumed','Speeds reaction','Stops reaction','Creates mass'],1],['Isotope differs in?',['Protons','Neutrons','Electrons','Shells'],1],['Periodic table rows called?',['Groups','Periods','Blocks','Series'],1],['Litmus from?',['Fungus','Plant','Algae','Bacteria'],1],['Metal liquid at room temp?',['Iron','Mercury','Aluminium','Copper'],1],['pH < 7 means?',['Basic','Acidic','Neutral','Salty'],1],['CH₄ is?',['Methane','Ethane','Propane','Butane'],0]],
+'Geography':[['Largest continent?',['Africa','Asia','Europe','N.America'],1],['Capital of Japan?',['Kyoto','Tokyo','Osaka','Nagoya'],1],['Longest river?',['Amazon','Nile','Yangtze','Ganga'],1],['Sahara is a?',['Forest','Desert','Lake','Mountain'],1],['Country with most population (2024)?',['India','China','USA','Indonesia'],0],['Mount Everest in?',['India','Nepal/Tibet','Bhutan','Pakistan'],1],['Largest ocean?',['Atlantic','Indian','Pacific','Arctic'],2],['Capital of Australia?',['Sydney','Canberra','Melbourne','Perth'],1],['Great Barrier Reef near?',['Brazil','Australia','India','Mexico'],1],['Equator passes through?',['Europe','Africa','Australia','Antarctica'],1],['Largest country by area?',['China','Russia','Canada','USA'],1],['Currency of UK?',['Euro','Pound','Dollar','Franc'],1],['Dead Sea is?',['Sea','Lake','Ocean','River'],1],['Continent with Sahara?',['Asia','Africa','S.America','Europe'],1],['Capital of Canada?',['Toronto','Ottawa','Vancouver','Montreal'],1],['Nile flows into?',['Red Sea','Mediterranean','Atlantic','Caspian'],1],['Largest desert (cold)?',['Sahara','Antarctic Desert','Gobi','Kalahari'],1],['Tokyo capital of?',['China','Japan','Korea','Thailand'],1],['Andes in?',['Asia','S.America','Europe','Africa'],1],['Ganga flows in?',['China','India','Nepal','Bangladesh only'],1]],
+'History':[['WWII ended in?',['1944','1945','1946','1939'],1],['First man on Moon?',['Gagarin','Armstrong','Aldrin','Collins'],1],['Independence of India?',['1946','1947','1948','1950'],1],['Pyramids built in?',['Greece','Egypt','Rome','Persia'],1],['Renaissance began in?',['France','Italy','Spain','England'],1],['Berlin Wall fell in?',['1987','1989','1991','1985'],1],['First World War began?',['1912','1914','1916','1918'],1],['Mughal emperor who built Taj?',['Akbar','Shah Jahan','Aurangzeb','Babur'],1],['Printing press by?',['Newton','Gutenberg','Edison','Da Vinci'],1],['French Revolution year?',['1789','1776','1804','1815'],0],['Great Wall in?',['Japan','China','Mongolia','Korea'],1],['Columbus reached Americas in?',['1492','1500','1485','1510'],0],['UN founded in?',['1945','1944','1950','1939'],0],['Cold War: USA vs ?',['Germany','USSR','China','Japan'],1],['Industrial Revolution began in?',['USA','Britain','Germany','France'],1],['Napoleon from?',['Italy','France','Spain','Russia'],1],['Oxford founded ~?',['1009','1096','1200','999'],1],['Aztec empire in?',['Peru','Mexico','Brazil','Chile'],1],['Atom bomb first used?',['1944','1945','1946','1943'],1],['Quit India movement?',['1940','1942','1945','1939'],1]],
+'Economics':[['GDP stands for?',['Gross Domestic Product','Global Development Plan','General Debt Position','Gross Dollar Price'],0],['Inflation means?',['Rising prices','Falling prices','Stable prices','No trade'],0],['Central bank of India?',['SBI','RBI','SEBI','NABARD'],1],['Demand ↑ price?',['Rises','Falls','Same','Zero'],0],['Supply law: price ↑ supply?',['Falls','Rises','Same','Negative'],1],['Monopoly means?',['Many sellers','One seller','Two sellers','No seller'],1],['Tax on imports?',['Income tax','Tariff','Sales tax','Wealth tax'],1],['Opportunity cost is?',['Money spent','Next best alternative','Total cost','Fixed cost'],1],['Bull market means?',['Falling','Rising','Flat','Closed'],1],['Fiscal policy by?',['Central bank','Government','World Bank','IMF'],1],['Microeconomics studies?',['Whole economy','Individuals/firms','World trade','Money supply'],1],['Elastic demand: price ↑ demand?',['↑ sharply','↓ sharply','Same','Zero'],1],['Currency of Japan?',['Yuan','Won','Yen','Ringgit'],2],['Repo rate set by?',['RBI','SEBI','FM','World Bank'],0],['Balance of trade =?',['Exports − Imports','Imports − Exports','Taxes − Spend','GDP − Debt'],0],['Entrepreneur earns?',['Wage','Rent','Profit','Interest'],2],['Scarcity means?',['Abundance','Limited resources','Free goods','No choice'],1],['Per capita income =?',['Total/Population','Total×Pop','GDP×2','Tax/GDP'],0],['Black market =?',['Legal','Illegal trading','Stock market','Farm market'],1],['FDI means?',['Foreign Direct Investment','Free Domestic Income','Fiscal Debt Index','Federal Deposit Insurance'],0]],
+'English Vocabulary':[['Synonym of "happy"?',['Gloomy','Joyful','Tired','Angry'],1],['Antonym of "ancient"?',['Old','Modern','Rusty','Historic'],1],['"Benevolent" means?',['Cruel','Kind','Selfish','Weak'],1],['Plural of "child"?',['Childs','Children','Childes','Child'],1],['Synonym of "begin"?',['End','Commence','Stop','Pause'],1],['Antonym of "expand"?',['Extend','Contract','Enlarge','Spread'],1],['"Ephemeral" means?',['Eternal','Short-lived','Strong','Bright'],1],['Synonym of "courage"?',['Fear','Bravery','Anger','Sadness'],1],['Past tense of "teach"?',['Teached','Taught','Teaching','Teach'],1],['Antonym of "generous"?',['Giving','Stingy','Kind','Rich'],1],['"Obsolete" means?',['New','Outdated','Useful','Modern'],1],['Synonym of "rapid"?',['Slow','Swift','Weak','Late'],1],['"Lucid" means?',['Clear','Dark','Confusing','Dim'],0],['Antonym of "transparent"?',['Clear','Opaque','Glass','Thin'],1],['"Diligent" means?',['Lazy','Hardworking','Slow','Careless'],1],['Synonym of "aid"?',['Block','Help','Harm','Stop'],1],['"Fragile" means?',['Strong','Delicate','Heavy','Hard'],1],['Antonym of "victory"?',['Win','Defeat','Triumph','Glory'],1],['"Candid" means?',['Shy','Honest','Rude','Clever'],1],['Synonym of "tiny"?',['Huge','Minute','Big','Wide'],1]],
+'Aptitude & Logic':[['Series: 2,4,6,8,?',['9','10','12','11'],1],['If A>B and B>C then?',['A<C','A>C','A=C','None'],1],['Odd one out: 3,5,7,9',['3','5','7','9'],3],['5 cats catch 5 mice in 5 min. 100 cats catch 100 mice?',['100 min','5 min','20 min','1 min'],1],['Clock hands at right angles how many times/day?',['22','24','44','12'],0],['Next: J,F,M,A,M?',['J','J','A','S'],0],['If TODAY is coded 12345, YADOT = ?',['54321','12345','21345','45231'],0],['Series: 1,1,2,3,5,?',['6','7','8','13'],2],['A is B\'s brother, B is C\'s sister. A is C\'s?',['Brother','Sister','Father','Cousin'],0],['Water:lily :: tree:?',['Leaf','Root','Bird','Soil'],0],['Find odd: Apple, Mango, Potato, Banana',['Apple','Mango','Potato','Banana'],2],['8,27,64,?',['81','125','100','216'],1],['Pen is to write as knife is to?',['Paper','Cut','Sharp','Kitchen'],1],['If 2+3=10, 3+4=21, 4+5=?',['25','32','36','30'],2],['Series: 100, 50, 25,?',['10','12.5','15','20'],1],['Complete: Book :: Page',['Word','Chapter','Library','Author'],1],['5,10,17,26,?',['35','37','36','34'],1],['If RED=27, BLUE=?',['40','38','42','36'],0],['Odd one: 121,144,169,190',['121','144','169','190'],3],['Pointing to photo: "She is my son\'s mother." Who?',['Mother','Wife','Daughter','Sister'],1]]
+};
+
+function getQuestions(topic,n=5){
+  const bank=BANK[topic]||BANK['Mathematics'];
+  const r=rnd(hash(seedStr()));
+  const idx=[...bank.keys()];
+  for(let i=idx.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[idx[i],idx[j]]=[idx[j],idx[i]]}
+  return idx.slice(0,n).map(i=>({q:bank[i][0],opts:bank[i][1],ans:bank[i][2]}));
+}
+
+/* ================= DATA HELPERS ================= */
+function members(){return S.community.members}
+function me(){return members().find(m=>m.id===S.userId)}
+function isHost(){return me()&&me().role==='host'}
+function todayResult(){const u=me();return u.results[todayKey()]||null}
+function setTodayResult(r){me().results[todayKey()]=r;save()}
+function weeklyScore(m){const wk=weekKey();let t=0;for(const k in m.results){const d=new Date(k);const wk2=Math.ceil((((d-new Date(d.getFullYear(),0,1))/86400000)+new Date(d.getFullYear(),0,1).getDay()+1)/7);if(d.getFullYear()+'-W'+wk2===wk)t+=m.results[k].score}return t}
+function weekDates(){const out=[];const d=new Date();const day=d.getDay();const mon=new Date(d);mon.setDate(d.getDate()-(day===0?6:day-1));for(let i=0;i<7;i++){const x=new Date(mon);x.setDate(mon.getDate()+i);out.push(x.toISOString().slice(0,10))}return out}
+function isSaturday(){return new Date().getDay()===6}
+function votedTopic(id){return S.community.votes[todayKey()]&&S.community.votes[todayKey()].votedBy.includes(id)}
+
+/* ================= ROUTER ================= */
+let view='home';
+function nav(v){view=v;render()}
+const TITLES={home:'Home',quiz:'Daily quiz',votes:'Topic voting',board:'Leaderboard',notes:'Notes',admin:'Host panel'};
+
+function render(){
+  const app=document.getElementById('app');
+  if(!S||!S.community){renderLanding(app);return}
+  const t=todayResult();
+  app.innerHTML=`
+  <div class="center"><h1>QuizHive</h1><p class="muted">Healthy competition, zero boring studying.</p></div>
+  <nav>
+    ${['home','quiz','votes','board','notes'].map(v=>`<button class="gbtn small ${view===v?'active':''}" onclick="nav('${v}')">${TITLES[v]}</button>`).join('')}
+    ${isHost()?`<button class="gbtn small ${view==='admin'?'active':''}" onclick="nav('admin')">${TITLES.admin}</button>`:''}
+  </nav>
+  <div id="page"></div>`;
+  const p=document.getElementById('page');
+  ({home:renderHome,quiz:renderQuiz,votes:renderVotes,board:renderBoard,notes:renderNotes,admin:renderAdmin}[view]||renderHome)(p);
+}
+
+/* ================= LANDING ================= */
+function renderLanding(app){
+  app.innerHTML=`
+  <div class="center" style="margin-top:8vh">
+    <h1 style="font-size:34px">QuizHive</h1>
+    <p class="muted mt" style="font-size:16px">Build a community with friends. Compete on AI-generated daily quizzes.<br>Learn without "studying".</p>
+  </div>
+  <div class="card" style="max-width:660px;margin:24px auto 0">
+      <label style="margin-top:0">Backend server (optional — for playing with friends online)</label>
+      <input id="srvurl" placeholder="e.g. http://localhost:3000 or https://your-app.onrender.com — leave empty for offline mode">
+    </div>
+  <div class="row mt" style="justify-content:center">
+    <div class="card" style="width:320px">
+      <h2>Create a community</h2>
+      <p class="muted">You become the host.</p>
+      <label>Community name</label><input id="cname" placeholder="e.g. Physics Warriors">
+      <label>Your name</label><input id="cuser" placeholder="Your name">
+      <button class="gbtn primary mt" style="width:100%" onclick="createCommunity()">Create community</button>
+    </div>
+    <div class="card" style="width:320px">
+      <h2>Join a community</h2>
+      <p class="muted">Enter the 6-character code from your host.</p>
+      <label>Community code</label><input id="jcode" placeholder="e.g. K7Q2XM" maxlength="6" style="text-transform:uppercase">
+      <label>Your name</label><input id="juser" placeholder="Your name">
+      <button class="gbtn primary mt" style="width:100%" onclick="joinCommunity()">Join community</button>
+    </div>
+  </div>`;
+}
+function createCommunity(){
+  const n=document.getElementById('cname').value.trim(),u=document.getElementById('cuser').value.trim();
+  if(!n||!u)return toast('Fill in both fields');
+  const url=(document.getElementById('srvurl').value||'').trim().replace(/\/$/,'');
+  if(url){return onlineCreate(url,n,u)}
+  const code=Array.from({length:6},()=>'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[Math.floor(Math.random()*31)]).join('');
+  S={userId:'u'+Date.now(),community:{name:n,code,hostId:'u'+Date.now(),members:[{id:'u'+Date.now(),name:u,role:'host',results:{}}],todayTopic:null,topics:[],votes:{},notes:[],created:Date.now()}};
+  save();view='home';render();toast('Community created! Code: '+code);
+}
+async function onlineCreate(url,n,u){
+  try{
+    const r=await fetch(url+'/api/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,userName:u})});
+    const d=await r.json();if(!r.ok)throw new Error(d.error||'Server error');
+    S={userId:d.memberId,token:d.token,serverUrl:url,community:d.community};
+    save();view='home';render();toast('Online community created! Code: '+d.code);
+  }catch(e){toast(e.message)}
+}
+function joinCommunity(){
+  const c=document.getElementById('jcode').value.trim().toUpperCase(),u=document.getElementById('juser').value.trim();
+  if(!c||!u)return toast('Fill in both fields');
+  const url=(document.getElementById('srvurl').value||'').trim().replace(/\/$/,'');
+  if(url){return onlineJoin(url,c,u)}
+  const all=JSON.parse(localStorage.getItem(LS+'_net')||'{}');
+  const comm=all[c];
+  if(!comm)return toast('Code not found — in offline mode, use the same browser to join.');
+  S={userId:'u'+Date.now(),community:comm};
+  S.community.members.push({id:S.userId,name:u,role:'member',results:{}});
+  all[c]=S.community;localStorage.setItem(LS+'_net',JSON.stringify(all));
+  save();view='home';render();toast('Welcome to '+comm.name+'!');
+}
+async function onlineJoin(url,c,u){
+  try{
+    const r=await fetch(url+'/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:c,userName:u})});
+    const d=await r.json();if(!r.ok)throw new Error(d.error||'Server error');
+    S={userId:d.memberId,token:d.token,serverUrl:url,community:d.community};
+    save();view='home';render();toast('Welcome to '+d.community.name+'!');
+  }catch(e){toast(e.message)}
+}
+/* keep a shared registry so join-by-code works on same browser */
+setInterval(()=>{if(S&&S.community){const all=JSON.parse(localStorage.getItem(LS+'_net')||'{}');all[S.community.code]=S.community;localStorage.setItem(LS+'_net',JSON.stringify(all));}},2000);
+
+/* ================= HOME ================= */
+function renderHome(p){
+  const c=S.community,u=me(),t=todayResult();
+  const doneCount=members().filter(m=>m.results[todayKey()]).length;
+  const streak=calcStreak(u);
+  p.innerHTML=`
+  <div class="card mb">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <div><h2>${esc(c.name)}</h2><p class="muted">Code: <b>${c.code}</b> · share with friends to join</p></div>
+      <button class="gbtn small" onclick="leave()">Leave</button>
+    </div>
+  </div>
+  <div class="row">
+    <div class="card" style="flex:1;min-width:220px">
+      <h2>Today's topic</h2>
+      ${c.todayTopic?`
+        <p style="font-size:20px;font-weight:700">${esc(c.todayTopic)}</p>
+        <p class="muted">${doneCount}/${members().length} friends have played today</p>
+        ${t?`<p class="mt pill">You scored ${t.score}/${t.total} · best streak ${streak} days</p>`:`<button class="gbtn primary mt" onclick="nav('quiz')">Play daily quiz</button>`}
+      `:`<p class="muted">No topic set yet. ${isHost()?'Pick one in the host panel, or let the community vote.':'Ask your host to pick a topic — or recommend one in voting.'}</p>
+        ${isHost()?`<button class="gbtn primary mt" onclick="nav('admin')">Pick topic</button>`:`<button class="gbtn primary mt" onclick="nav('votes')">Recommend a topic</button>`}`}
+    </div>
+    <div class="card" style="flex:1;min-width:220px">
+      <h2>Your week</h2>
+      <p style="font-size:32px;font-weight:700">${weeklyScore(u)}<span class="muted" style="font-size:15px"> pts</span></p>
+      <p class="muted">Weekly leaderboard lands every Saturday.</p>
+      ${isSaturday()?`<button class="gbtn primary mt" onclick="nav('board')">View Saturday report</button>`:''}
+    </div>
+  </div>
+  <div class="card mt">
+    <h2>How it works</h2>
+    <p class="muted">1. Host sets today's topic (or the community votes on recommendations).<br>
+    2. Everyone gets the same AI-generated questions — no bias, no leakage.<br>
+    3. Scores hit the leaderboard. Weekly report + rankings drop every Saturday.<br>
+    4. Upload notes, share knowledge, climb the board.</p>
+  </div>`;
+}
+function calcStreak(u){
+  let s=0;const d=new Date();
+  if(!u.results[d.toISOString().slice(0,10)])d.setDate(d.getDate()-1);
+  while(true){const k=d.toISOString().slice(0,10);if(u.results[k]){s++;d.setDate(d.getDate()-1)}else break}
+  return s;
+}
+function _leaveOffline(){
+  if(isHost())return toast('Host cannot leave. Delete the community data from browser storage instead.');
+  const all=JSON.parse(localStorage.getItem(LS+'_net')||'{}');
+  S.community.members=S.community.members.filter(m=>m.id!==S.userId);
+  all[S.community.code]=S.community;localStorage.setItem(LS+'_net',JSON.stringify(all));
+  localStorage.removeItem(LS);S=null;render();toast('You left the community.');
+}
+
+/* ================= QUIZ ================= */
+let QZ=null;
+function renderQuiz(p){
+  const c=S.community;
+  if(!c.todayTopic){p.innerHTML=`<div class="card center"><h2>No topic today</h2><p class="muted mt">${isHost()?'Set one in the host panel.':'Wait for your host to set today\'s topic.'}</p></div>`;return}
+  if(todayResult()){p.innerHTML=`<div class="card center"><h2>Already played today</h2><p class="muted mt">Score: ${todayResult().score}/${todayResult().total}. New questions arrive tomorrow — same for everyone.</p><button class="gbtn primary mt" onclick="nav('board')">See leaderboard</button></div>`;return}
+  if(!QZ){
+    QZ={qs:getQuestions(c.todayTopic),i:0,score:0,secs:30,results:[]};
+  }
+  drawQuiz(p);
+}
+function drawQuiz(p){
+  const q=QZ.qs[QZ.i];
+  p.innerHTML=`
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <span class="pill">${esc(S.community.todayTopic)}</span>
+      <span class="pill">Q ${QZ.i+1}/${QZ.qs.length} · ${QZ.score} pts</span>
+    </div>
+    <div class="timerbar mt"><div id="tb" style="width:100%"></div></div>
+    <h2 style="font-size:20px;margin:14px 0">${esc(q.q)}</h2>
+    <div id="opts">${q.opts.map((o,i)=>`<button class="opt" onclick="answer(${i},this)">${esc(o)}</button>`).join('')}</div>
+  </div>`;
+  QZ.timer=setInterval(()=>{
+    QZ.secs--;const tb=document.getElementById('tb');
+    if(!tb){clearInterval(QZ.timer);return}
+    tb.style.width=(QZ.secs/30*100)+'%';
+    if(QZ.secs<=0){clearInterval(QZ.timer);answer(-1,null)}
+  },1000);
+}
+function answer(i,btn){
+  clearInterval(QZ.timer);
+  const q=QZ.qs[QZ.i];const ok=i===q.ans;
+  if(ok)QZ.score+=10+Math.max(0,QZ.secs); // speed bonus
+  QZ.results.push(ok);
+  document.querySelectorAll('#opts .opt').forEach((b,j)=>{
+    b.disabled=true;
+    if(j===q.ans)b.classList.add('correct');
+    else if(j===i)b.classList.add('wrong');
+  });
+  setTimeout(()=>{
+    QZ.i++;
+    if(QZ.i>=QZ.qs.length){
+      const total=QZ.qs.length*40;
+      setTodayResult({score:QZ.score,total});
+      const r=QZ;QZ=null;
+      p_showResult(r);
+    }else{QZ.secs=30;drawQuiz(document.getElementById('page'))}
+  },1200);
+}
+function p_showResult(r){
+  const correct=r.results.filter(Boolean).length;
+  document.getElementById('page').innerHTML=`
+  <div class="card center">
+    <h2 style="font-size:22px">Quiz complete</h2>
+    <p style="font-size:42px;font-weight:700;margin:14px 0">${r.score}<span class="muted" style="font-size:16px"> pts</span></p>
+    <p class="muted">${correct}/${r.qs.length} correct · +speed bonus included</p>
+    <p class="muted mt">Every member gets these same questions today — results go straight to the board.</p>
+    <button class="gbtn primary mt" onclick="nav('board')">View leaderboard</button>
+    <button class="gbtn mt" onclick="nav('notes')">Share notes on this topic</button>
+  </div>`;
+}
+
+/* ================= VOTES ================= */
+function renderVotes(p){
+  const c=S.community,vk=todayKey();
+  const recs=c.topics.filter(t=>t.date===vk);
+  const totalVotes=recs.reduce((a,t)=>a+t.votes,0);
+  p.innerHTML=`
+  <div class="card mb">
+    <h2>Recommend tomorrow's topic</h2>
+    <p class="muted">Vote on recommendations — the host can lock the winner as tomorrow's topic.</p>
+    <div class="row mt"><input id="newtopic" placeholder="Suggest a topic…" style="flex:1">
+    <button class="gbtn primary" onclick="recommend()">Recommend</button></div>
+  </div>
+  <div class="card">
+    <h2>Today's recommendations</h2>
+    ${recs.length===0?'<p class="muted">Nothing yet — be the first to recommend.</p>':recs.map((t,i)=>{
+      const pct=totalVotes?t.votes/totalVotes*100:0;
+      const mine=votedTopic(S.userId)&&c.votes[vk]&&c.votes[vk][t.name]&&c.votes[vk][t.name].includes(S.userId);
+      return `<div class="vote-item">
+        <span style="font-weight:600;width:150px;flex-shrink:0">${esc(t.name)}</span>
+        <div class="vote-bar"><div style="width:${pct}%"></div></div>
+        <span style="width:30px;text-align:right;font-weight:700">${t.votes}</span>
+        <button class="gbtn small ${mine?'primary':''}" onclick="vote(${i})">${mine?'Voted':'Vote'}</button>
+      </div>`}).join('')}
+    ${isHost()&&recs.length?`<button class="gbtn primary mt" onclick="lockTopic()">Lock top topic for tomorrow</button>`:''}
+    ${!isHost()?'<p class="muted mt">Host locks the final topic — voting only recommends.</p>':''}
+  </div>`;
+}
+function recommend(){
+  const el=document.getElementById('newtopic'),name=el.value.trim();
+  if(!name)return toast('Type a topic first');
+  const vk=todayKey();
+  if(S.community.topics.some(t=>t.date===vk&&t.name.toLowerCase()===name.toLowerCase()))return toast('Already recommended today');
+  S.community.topics.push({name,date:vk,votes:1});
+  S.community.votes[vk]=S.community.votes[vk]||{votedBy:[]};
+  S.community.votes[vk].votedBy.push(S.userId);
+  S.community.votes[vk][name]=[S.userId];
+  save();render();toast('Recommended — your vote is counted');
+}
+function vote(i){
+  const vk=todayKey(),c=S.community;
+  const recs=c.topics.filter(t=>t.date===vk);
+  const t=recs[i];
+  c.votes[vk]=c.votes[vk]||{votedBy:[]};
+  if(c.votes[vk][t.name]&&c.votes[vk][t.name].includes(S.userId))return toast('You already voted for this');
+  c.votes[vk].votedBy.push(S.userId);
+  c.votes[vk][t.name]=c.votes[vk][t.name]||[];
+  c.votes[vk][t.name].push(S.userId);
+  t.votes++;save();render();
+}
+function lockTopic(){
+  const vk=todayKey();
+  const recs=S.community.topics.filter(t=>t.date===vk);
+  if(!recs.length)return;
+  const top=recs.reduce((a,b)=>b.votes>a.votes?b:a);
+  S.community.todayTopic=top.name;save();nav('home');toast('"'+top.name+'" locked as today\'s topic');
+}
+
+/* ================= LEADERBOARD ================= */
+function renderBoard(p){
+  const board=members().map(m=>({m,pts:weeklyScore(m)})).sort((a,b)=>b.pts-a.pts);
+  p.innerHTML=`
+  ${isSaturday()?`<div class="card report-banner mb"><h2>Saturday weekly report</h2><p class="muted">Your weekly rankings and summary are in. Winner picks bragging rights (and maybe chai).</p></div>`:''}
+  <div class="card">
+    <h2>Weekly leaderboard — ${weekKey()}</h2>
+    ${board.map((b,i)=>`
+    <div class="lb-row ${b.m.id===S.userId?'me':''}">
+      <span class="rank">${i+1}</span>
+      <span class="avatar" style="background:${AV(i)}">${esc(b.m.name[0].toUpperCase())}</span>
+      <span>${esc(b.m.name)} ${b.m.role==='host'?'<span class="pill host-pill">host</span>':''}${b.m.id===S.userId?' <span class="pill">you</span>':''}</span>
+      <span class="pts">${b.pts} pts</span>
+    </div>`).join('')}
+  </div>
+  <div class="card mt">
+    <h2>Your week at a glance</h2>
+    <div class="row">${weekDates().map(d=>{
+      const r=me().results[d];const dt=new Date(d);
+      return `<div class="center" style="flex:1;min-width:52px">
+        <div style="font-size:12px" class="muted">${dt.toLocaleDateString(undefined,{weekday:'short'})}</div>
+        <div class="avatar" style="background:${r?AV(1):'rgba(200,200,210,.5)'};margin:6px auto;color:${r?'#fff':'#999'}">${r?r.score:'–'}</div>
+      </div>`}).join('')}</div>
+    <p class="muted mt">Notification every Saturday: weekly report + final leaderboard push.</p>
+  </div>`;
+}
+
+/* ================= NOTES ================= */
+function renderNotes(p){
+  const notes=[...S.community.notes].reverse();
+  p.innerHTML=`
+  <div class="card mb">
+    <h2>Upload notes</h2>
+    <p class="muted">Share study notes with your community — everyone climbs together.</p>
+    <label>Title</label><input id="ntitle" placeholder="e.g. Thermodynamics cheatsheet">
+    <label>Note content</label><textarea id="nbody" rows="3" placeholder="Key points, formulas, mnemonics…"></textarea>
+    <div class="row mt" style="align-items:center">
+      <input type="file" id="nfile" style="flex:1">
+      <button class="gbtn primary" onclick="addNote()">Upload note</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Community notes (${notes.length})</h2>
+    ${notes.length===0?'<p class="muted">No notes yet.</p>':notes.map(n=>`
+    <div class="note">
+      <div class="row" style="justify-content:space-between">
+        <span class="note-title">${esc(n.title)}</span>
+        <span class="muted" style="font-size:12px">${esc(n.author)} · ${new Date(n.ts).toLocaleDateString()}</span>
+      </div>
+      <p class="muted">${esc(n.body)||'(attachment only)'}</p>
+      ${n.file?`<span class="pill mt" style="display:inline-block">${esc(n.file)}</span>`:''}
+    </div>`).join('')}
+  </div>`;
+}
+function addNote(){
+  const t=document.getElementById('ntitle').value.trim(),b=document.getElementById('nbody').value.trim();
+  const f=document.getElementById('nfile').files[0];
+  if(!t&&!f)return toast('Add a title or a file');
+  S.community.notes.push({title:t||f.name,body:b,author:me().name,file:f?f.name:null,ts:Date.now()});
+  save();render();toast('Note shared with the community');
+}
+
+/* ================= HOST ADMIN ================= */
+function renderAdmin(p){
+  if(!isHost())return nav('home');
+  p.innerHTML=`
+  <div class="card mb">
+    <h2>Host panel</h2>
+    <p class="muted">You control today's topic. Community votes are recommendations.</p>
+    <label>Set today's topic</label>
+    <select id="topicSel">${TOPICS.map(t=>`<option ${S.community.todayTopic===t?'selected':''}>${t}</option>`).join('')}</select>
+    <button class="gbtn primary mt" onclick="setTopic()">Set as today's topic</button>
+  </div>
+  <div class="card">
+    <h2>Members (${members().length})</h2>
+    ${members().map((m,i)=>`<div class="lb-row ${m.id===S.userId?'me':''}">
+      <span class="avatar" style="background:${AV(i)}">${esc(m.name[0].toUpperCase())}</span>
+      <span>${esc(m.name)} ${m.role==='host'?'<span class="pill host-pill">host</span>':''}</span>
+      <span class="pts">${weeklyScore(m)} pts</span>
+    </div>`).join('')}
+  </div>
+  <div class="card mt">
+    <h2>Weekly report schedule</h2>
+    <p class="muted">Every Saturday: weekly report + leaderboard notification goes out to all members. Scores reset weekly — archive keeps the history in local data.</p>
+  </div>`;
+}
+function setTopic(){
+  S.community.todayTopic=document.getElementById('topicSel').value;
+  S.community.topics=[];save();nav('home');toast('Topic set: '+S.community.todayTopic);
+}
+
+/* ================= ONLINE MODE (backend) ================= */
+async function apiPost(path,body){
+  const r=await fetch(S.serverUrl+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:S.community.code,token:S.token,...body})});
+  const d=await r.json();if(!r.ok)throw new Error(d.error||'Server error');return d;
+}
+async function pull(){
+  const r=await fetch(S.serverUrl+'/api/communities/'+S.community.code+'/state?token='+S.token);
+  if(!r.ok)return;const d=await r.json();S.community=d.community;save();
+}
+setInterval(async()=>{
+  if(S&&S.serverUrl&&view!=='quiz'){
+    try{await pull();if(['home','votes','board','notes','admin'].includes(view))render()}catch(e){}
+  }
+},3000);
+
+const _setTopic=setTopic;
+setTopic=async function(){
+  if(S&&S.serverUrl){
+    try{await apiPost('/api/topic',{topic:document.getElementById('topicSel').value});await pull();nav('home');toast('Topic set: '+S.community.todayTopic)}catch(e){toast(e.message)}
+    return;
+  }
+  _setTopic();
+};
+const _lockTopic=lockTopic;
+lockTopic=async function(){
+  if(S&&S.serverUrl){
+    const vk=todayKey(),recs=S.community.topics.filter(t=>t.date===vk);
+    if(!recs.length)return;
+    const top=recs.reduce((a,b)=>b.votes>a.votes?b:a);
+    try{await apiPost('/api/topic',{topic:top.name});await pull();nav('home');toast('"'+top.name+'" locked as today\'s topic')}catch(e){toast(e.message)}
+    return;
+  }
+  _lockTopic();
+};
+const _recommend=recommend;
+recommend=async function(){
+  const el=document.getElementById('newtopic'),name=el.value.trim();
+  if(!name)return toast('Type a topic first');
+  if(S&&S.serverUrl){
+    try{await apiPost('/api/recommend',{name});await pull();render();toast('Recommended — your vote is counted')}catch(e){toast(e.message)}
+    return;
+  }
+  _recommend();
+};
+const _vote=vote;
+vote=async function(i){
+  if(S&&S.serverUrl){
+    const vk=todayKey(),recs=S.community.topics.filter(t=>t.date===vk);
+    if(!recs[i])return;
+    try{await apiPost('/api/vote',{topic:recs[i].name});await pull();render()}catch(e){toast(e.message)}
+    return;
+  }
+  _vote(i);
+};
+const _setTodayResult=setTodayResult;
+setTodayResult=async function(r){
+  if(S&&S.serverUrl){try{await apiPost('/api/score',r)}catch(e){toast(e.message)}return}
+  _setTodayResult(r);
+};
+const _addNote=addNote;
+addNote=async function(){
+  const t=document.getElementById('ntitle').value.trim(),b=document.getElementById('nbody').value.trim();
+  const f=document.getElementById('nfile').files[0];
+  if(!t&&!f)return toast('Add a title or a file');
+  if(S&&S.serverUrl){
+    try{await apiPost('/api/note',{title:t,body:b,file:f?f.name:null});await pull();render();toast('Note shared with the community')}catch(e){toast(e.message)}
+    return;
+  }
+  _addNote();
+};
+function leave(){
+  if(S&&S.serverUrl){S=null;localStorage.removeItem(LS);view='home';render();toast('Signed out of online community.');return}
+  _leaveOffline();
+}
+
+render();
+</script>
+</body>
+</html>
