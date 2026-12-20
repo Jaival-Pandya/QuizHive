@@ -1,7 +1,7 @@
 {
   "name": "quizhive",
-  "version": "2.1.0",
-  "description": "Community daily-quiz app with light/dark mode, offline localStorage mode, and Render Free + Neon PostgreSQL deployment",
+  "version": "2.2.0",
+  "description": "Community daily-quiz app with light/dark mode, PWA, practice mode, offline localStorage mode, and Render Free + Neon PostgreSQL deployment",
   "engines": {
     "node": ">=18"
   },
@@ -14,9 +14,10 @@
     "sync-bank": "node -e \"const fs=require('fs'),b=require('./questions');fs.writeFileSync('public/bank.js','// Generated from questions.js. Run npm run sync-bank to regenerate.\\nwindow.QUIZHIVE_BANK = '+JSON.stringify(b,null,2)+';\\n');\""
   },
   "dependencies": {
-    "@neon/config": "^1.18.1",
-    "@neon/env": "^2.1.30",
     "pg": "^8.11.0"
+  },
+  "devDependencies": {
+    "@neon/config": "^1.18.1"
   },
   "keywords": [
     "quiz",
@@ -25,7 +26,8 @@
     "neon",
     "render",
     "offline",
-    "dark-mode"
+    "dark-mode",
+    "pwa"
   ],
   "license": "MIT"
 }

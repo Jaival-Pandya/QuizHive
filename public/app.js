@@ -47,6 +47,11 @@ let builderError = '';
 let builderDirty = false;
 let pollInFlight = false;
 let showTransferPanel = false;
+let notesQuery = '';
+let reviewFetchInFlight = false;
+let lastActivityAt = Date.now();
+let countdownTimer = null;
+let activePreviewBlobUrl = null;
 
 const sameOriginUrl = location.protocol === 'http:' || location.protocol === 'https:'
   ? location.origin
@@ -275,6 +280,7 @@ function recordMistake(item, topic) {
     q: item.q,
     opts: item.opts,
     ans,
+    ...(item.explanation ? { explanation: item.explanation } : {}),
     topic: topic || 'General',
     missedAt: Date.now(),
   };
@@ -398,6 +404,51 @@ function weekDates(timeZone = roomTimezone()) {
   return Array.from({ length: 7 }, (_, i) => shiftDateKey(monday, i));
 }
 
+function msUntilNextMidnight(timeZone = roomTimezone()) {
+  const now = new Date();
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(now);
+    const get = (t) => Number(parts.find((p) => p.type === t).value);
+    const elapsedMs = ((get('hour') * 3600) + (get('minute') * 60) + get('second')) * 1000 + now.getMilliseconds();
+    return Math.max(0, 86400_000 - elapsedMs);
+  } catch {
+    return 0;
+  }
+}
+
+function formatRolloverCountdown(timeZone = roomTimezone()) {
+  const ms = msUntilNextMidnight(timeZone);
+  const totalMins = Math.max(1, Math.ceil(ms / 60_000));
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  const duration = hours > 0 ? `${hours}h ${String(mins).padStart(2, '0')}m` : `${mins}m`;
+  return `Next quiz in ${duration} (${timeZone})`;
+}
+
+function startCountdownTicker() {
+  clearInterval(countdownTimer);
+  countdownTimer = null;
+  const el = document.getElementById('rollover-countdown');
+  if (!el) return;
+  const update = () => {
+    const target = document.getElementById('rollover-countdown');
+    if (!target) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+      return;
+    }
+    target.textContent = formatRolloverCountdown(roomTimezone());
+  };
+  update();
+  countdownTimer = setInterval(update, 30_000);
+}
+
 function isSaturday(timeZone = roomTimezone()) {
   try {
     return new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(new Date()) === 'Sat';
@@ -449,9 +500,15 @@ function hash(value) {
 
 function getQuestions(topic, n = 5) {
   const today = todayKey();
-  const custom = (S.community.customQuizzes || []).find(
-    (q) => q.topic.toLowerCase() === topic.toLowerCase() && q.date === today
-  );
+  const target = topic.toLowerCase();
+  const quizzes = S.community.customQuizzes || [];
+  const exactToday = quizzes.find((q) => q.topic.toLowerCase() === target && q.date === today);
+  const latestHost = !exactToday
+    ? quizzes
+        .filter((q) => q.topic.toLowerCase() === target && q.source === 'host')
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0]
+    : null;
+  const custom = exactToday || latestHost;
   const bank = BANK[topic] || (custom && custom.questions.map((q) => [q.q, q.opts, q.ans]));
   if (!bank || bank.length < n) {
     throw new Error('No questions are available for this topic yet. Ask the host to add custom questions.');
@@ -462,7 +519,12 @@ function getQuestions(topic, n = 5) {
     const j = Math.floor(r() * (i + 1));
     [idx[i], idx[j]] = [idx[j], idx[i]];
   }
-  return idx.slice(0, n).map((i) => ({ q: bank[i][0], opts: bank[i][1], ans: bank[i][2] }));
+  return idx.slice(0, n).map((i) => ({
+    q: bank[i][0],
+    opts: bank[i][1],
+    ans: bank[i][2],
+    ...(bank[i][3] ? { explanation: bank[i][3] } : {}),
+  }));
 }
 
 function members() {
@@ -1144,24 +1206,45 @@ function renderQuiz(page) {
       renderResultWithReview(page, savedReview);
       return;
     }
-    page.innerHTML = `
-      <section class="card center">
-        <h2>Already played today</h2>
-        <p class="stat-value mt-sm">${existing.score}/${existing.total}</p>
-        <p class="muted mt-sm">New questions unlock tomorrow and are identical for every member.</p>
-        <div class="row mt" style="justify-content:center">
-          <button type="button" class="btn btn-primary" id="already-board-btn">See leaderboard</button>
-          <button type="button" class="btn" id="already-practice-btn">Practice mode</button>
-        </div>
-      </section>
-    `;
-    document.getElementById('already-board-btn').addEventListener('click', () => nav('board'));
-    document.getElementById('already-practice-btn').addEventListener('click', () => nav('practice'));
+    if (isOnlineRoom() && !reviewFetchInFlight) {
+      reviewFetchInFlight = true;
+      page.innerHTML = `
+        <section class="card center">
+          <h2>Loading your quiz review...</h2>
+          <p class="stat-value mt-sm">${existing.score}/${existing.total}</p>
+          <p class="countdown-note" id="rollover-countdown">${esc(formatRolloverCountdown(roomTimezone()))}</p>
+        </section>
+      `;
+      startCountdownTicker();
+      apiGet(`/api/communities/${encodeURIComponent(c.code)}/review`)
+        .then((data) => {
+          const summary = {
+            date: data.date,
+            code: c.code,
+            topic: data.topic || c.todayTopic,
+            score: data.result.score,
+            total: data.result.total,
+            correct: data.result.correct ?? (data.review || []).filter((r) => r.isCorrect).length,
+            review: data.review || [],
+          };
+          S.lastReview = summary;
+          saveState();
+          if (view === 'quiz') renderResultWithReview(document.getElementById('page'), summary);
+        })
+        .catch(() => {
+          if (view === 'quiz') renderAlreadyPlayedFallback(document.getElementById('page'), existing);
+        })
+        .finally(() => {
+          reviewFetchInFlight = false;
+        });
+      return;
+    }
+    renderAlreadyPlayedFallback(page, existing);
     return;
   }
 
   if (!QZ) {
-    QZ = { qs: [], i: 0, score: 0, secs: 30, results: [], answers: [], review: [], locked: false, loading: isOnlineRoom(), timer: null };
+    QZ = { qs: [], i: 0, score: 0, secs: 30, deadline: 0, results: [], answers: [], review: [], locked: false, loading: isOnlineRoom(), timer: null };
     if (isOnlineRoom()) {
       loadOnlineQuiz();
     } else {
@@ -1203,22 +1286,43 @@ async function loadOnlineQuiz() {
   }
 }
 
+function renderAlreadyPlayedFallback(page, existing) {
+  if (!page) return;
+  page.innerHTML = `
+    <section class="card center">
+      <h2>Already played today</h2>
+      <p class="stat-value mt-sm">${existing.score}/${existing.total}</p>
+      <p class="countdown-note" id="rollover-countdown">${esc(formatRolloverCountdown(roomTimezone()))}</p>
+      <p class="muted mt-sm">New questions unlock at midnight in your room timezone and are identical for every member.</p>
+      <div class="row mt" style="justify-content:center">
+        <button type="button" class="btn btn-primary" id="already-board-btn">See leaderboard</button>
+        <button type="button" class="btn" id="already-practice-btn">Practice mode</button>
+      </div>
+    </section>
+  `;
+  startCountdownTicker();
+  document.getElementById('already-board-btn').addEventListener('click', () => nav('board'));
+  document.getElementById('already-practice-btn').addEventListener('click', () => nav('practice'));
+}
+
 function drawQuizQuestion(page) {
   if (!page || !QZ) return;
   const q = QZ.qs[QZ.i];
   QZ.locked = false;
+  QZ.deadline = Date.now() + 30_000;
+  QZ.secs = 30;
 
   page.innerHTML = `
     <section class="card">
       <div class="row-between">
         <span class="pill pill-accent">${esc(S.community.todayTopic)}</span>
         <div class="row" style="gap:8px">
-          <span class="pill tabular" id="q-timer">${QZ.secs}s</span>
+          <span class="pill tabular" id="q-timer">30s</span>
           <span class="pill tabular">Q ${QZ.i + 1}/${QZ.qs.length}${isOnlineRoom() ? '' : ` · ${QZ.score} pts`}</span>
         </div>
       </div>
-      <div class="timerbar" role="progressbar" aria-label="Time remaining" aria-valuemin="0" aria-valuemax="30" aria-valuenow="${QZ.secs}">
-        <div id="tb" style="width:${(QZ.secs / 30) * 100}%"></div>
+      <div class="timerbar" role="progressbar" aria-label="Time remaining" aria-valuemin="0" aria-valuemax="30" aria-valuenow="30">
+        <div id="tb" style="width:100%"></div>
       </div>
       <h2 class="quiz-question">${esc(q.q)}</h2>
       <div id="opts">
@@ -1240,7 +1344,8 @@ function drawQuizQuestion(page) {
   clearInterval(QZ.timer);
   QZ.timer = setInterval(() => {
     if (!QZ) return;
-    QZ.secs--;
+    const remainingMs = Math.max(0, QZ.deadline - Date.now());
+    QZ.secs = Math.max(0, Math.ceil(remainingMs / 1000));
     const tb = document.getElementById('tb');
     const timerLabel = document.getElementById('q-timer');
     const barWrap = tb ? tb.parentElement : null;
@@ -1248,16 +1353,16 @@ function drawQuizQuestion(page) {
       clearInterval(QZ.timer);
       return;
     }
-    const pct = Math.max(0, (QZ.secs / 30) * 100);
+    const pct = (remainingMs / 30_000) * 100;
     tb.style.width = `${pct}%`;
     tb.classList.toggle('urgent', QZ.secs <= 7);
-    if (barWrap) barWrap.setAttribute('aria-valuenow', String(Math.max(0, QZ.secs)));
-    if (timerLabel) timerLabel.textContent = `${Math.max(0, QZ.secs)}s`;
-    if (QZ.secs <= 0) {
+    if (barWrap) barWrap.setAttribute('aria-valuenow', String(QZ.secs));
+    if (timerLabel) timerLabel.textContent = `${QZ.secs}s`;
+    if (remainingMs <= 0) {
       clearInterval(QZ.timer);
       submitAnswer(-1);
     }
-  }, 1000);
+  }, 250);
 }
 
 function submitAnswer(chosenIndex) {
@@ -1267,7 +1372,7 @@ function submitAnswer(chosenIndex) {
 
   const q = QZ.qs[QZ.i];
   const online = isOnlineRoom();
-  const secsLeft = Math.max(0, QZ.secs);
+  const secsLeft = QZ.deadline ? Math.max(0, Math.ceil((QZ.deadline - Date.now()) / 1000)) : Math.max(0, QZ.secs);
 
   if (online) {
     QZ.answers.push({ index: chosenIndex, secsLeft });
@@ -1281,6 +1386,7 @@ function submitAnswer(chosenIndex) {
       userIndex: chosenIndex,
       correctIndex: q.ans,
       isCorrect,
+      ...(q.explanation ? { explanation: q.explanation } : {}),
     });
   }
 
@@ -1360,6 +1466,7 @@ function renderResultWithReview(page, summary) {
       <h2 class="mt-sm" style="font-size:22px">Quiz complete</h2>
       <p class="stat-value mt-sm" style="font-size:40px">${summary.score}<span class="muted" style="font-size:16px;font-weight:500"> / ${summary.total} pts</span></p>
       <p class="muted mt-sm">${summary.correct}/${review.length || 5} correct (speed bonus included)</p>
+      <p class="countdown-note" id="rollover-countdown">${esc(formatRolloverCountdown(roomTimezone()))}</p>
       ${missedCount ? `<p class="muted small-text mt-sm">${missedCount} missed ${missedCount === 1 ? 'question was' : 'questions were'} saved to your Mistake Bank in Practice.</p>` : ''}
       <div class="row mt" style="justify-content:center">
         <button type="button" class="btn btn-primary" id="result-board-btn">View leaderboard</button>
@@ -1402,6 +1509,7 @@ function renderResultWithReview(page, summary) {
                     `;
                   }).join('')}
                 </ul>
+                ${item.explanation ? `<p class="explanation-text">${esc(item.explanation)}</p>` : ''}
               </article>
             `;
           }).join('')}
@@ -1410,6 +1518,7 @@ function renderResultWithReview(page, summary) {
     ` : ''}
   `;
 
+  startCountdownTicker();
   document.getElementById('result-board-btn').addEventListener('click', () => nav('board'));
   document.getElementById('result-practice-btn').addEventListener('click', () => nav('practice'));
   document.getElementById('result-notes-btn').addEventListener('click', () => nav('notes'));
@@ -1429,7 +1538,13 @@ function shuffleArray(list) {
 function startPracticeRun(topic) {
   const bank = BANK[topic];
   if (!bank || !bank.length) return toast('No questions available for that topic');
-  const chosen = shuffleArray(bank).slice(0, 5).map(([q, opts, ans]) => ({ q, opts, ans, topic }));
+  const chosen = shuffleArray(bank).slice(0, 5).map(([q, opts, ans, explanation]) => ({
+    q,
+    opts,
+    ans,
+    ...(explanation ? { explanation } : {}),
+    topic,
+  }));
   PR = { mode: 'topic', label: topic, qs: chosen, i: 0, correct: 0, picked: null, removedFromBank: false };
   render(true);
 }
@@ -1550,9 +1665,10 @@ function renderPracticeQuestion(page) {
       </div>
       ${answered ? `
         <div class="practice-feedback ${isRight ? 'is-ok' : 'is-bad'}" role="status">
-          ${isRight
+          <div>${isRight
             ? (PR.removedFromBank ? 'Correct. Removed from your Mistake Bank.' : 'Correct.')
-            : `Incorrect. Correct answer: ${OPTION_LETTERS[item.ans]}. ${esc(item.opts[item.ans])}`}
+            : `Incorrect. Correct answer: ${OPTION_LETTERS[item.ans]}. ${esc(item.opts[item.ans])}`}</div>
+          ${item.explanation ? `<p class="explanation-text">${esc(item.explanation)}</p>` : ''}
         </div>
         <div class="row mt">
           <button type="button" class="btn btn-primary" id="pr-next-btn">${PR.i + 1 >= PR.qs.length ? 'Finish practice' : 'Next question'}</button>
@@ -1922,17 +2038,54 @@ function downloadPngCard(board) {
   ctx.textAlign = 'right';
   ctx.fillText(footerHost, 1108, 544);
 
-  const link = document.createElement('a');
-  link.download = `quizhive-${S.community.code.toLowerCase()}-${weekKey()}.png`;
-  link.href = canvas.toDataURL('image/png');
-  link.click();
-  toast('Result card downloaded');
+  const filename = `quizhive-${S.community.code.toLowerCase()}-${weekKey()}.png`;
+  const triggerDownload = (blob) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.download = filename;
+    link.href = url;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Result card downloaded');
+  };
+
+  if (!canvas.toBlob) {
+    const link = document.createElement('a');
+    link.download = filename;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+    toast('Result card downloaded');
+    return;
+  }
+
+  canvas.toBlob(async (blob) => {
+    if (!blob) return toast('Could not generate result card image');
+    if (navigator.share && typeof File === 'function') {
+      try {
+        const file = new File([blob], filename, { type: 'image/png' });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: `QuizHive | ${S.community.name} (${weekKey()})`,
+            text: buildTextSummary(board),
+          });
+          return;
+        }
+      } catch (error) {
+        if (error && error.name === 'AbortError') return;
+      }
+    }
+    triggerDownload(blob);
+  }, 'image/png');
 }
 
 function renderBoard(page) {
   const board = getSortedBoard();
   const user = me();
   const tz = roomTimezone();
+  const today = todayKey(tz);
 
   page.innerHTML = `
     ${isSaturday(tz) ? `
@@ -1950,10 +2103,13 @@ function renderBoard(page) {
         </div>
         <div class="share-actions">
           <button type="button" class="btn btn-quiet btn-small" id="copy-summary-btn">Copy text summary</button>
-          <button type="button" class="btn btn-primary btn-small" id="download-card-btn">Download PNG card</button>
+          <button type="button" class="btn btn-primary btn-small" id="download-card-btn">${navigator.share ? 'Share / Download PNG' : 'Download PNG card'}</button>
         </div>
       </div>
-      ${board.map((row, idx) => `
+      ${board.map((row, idx) => {
+        const playedToday = !!(row.m.results && row.m.results[today]);
+        const streak = calcStreak(row.m);
+        return `
         <div class="lb-row ${row.m.id === S.userId ? 'me' : ''}">
           <span class="rank">${idx + 1}</span>
           <span class="avatar ${avatarClass(idx)}" aria-hidden="true">${esc(row.m.name[0].toUpperCase())}</span>
@@ -1961,10 +2117,12 @@ function renderBoard(page) {
             <span>${esc(row.m.name)}</span>
             ${row.m.role === 'host' ? '<span class="pill pill-warn">Host</span>' : ''}
             ${row.m.id === S.userId ? '<span class="pill pill-accent">You</span>' : ''}
+            ${playedToday ? '<span class="pill pill-ok">Played today</span>' : ''}
+            ${streak >= 1 ? `<span class="pill">${streak}d streak</span>` : ''}
           </span>
           <span class="pts">${row.pts} pts</span>
-        </div>
-      `).join('')}
+        </div>`;
+      }).join('')}
     </section>
 
     <section class="card mt">
@@ -2013,13 +2171,199 @@ function canDraftQuizFromNote(note) {
   return false;
 }
 
+function canPreviewAttachment(fileName) {
+  return /\.(png|jpe?g|txt|md)$/i.test(String(fileName || ''));
+}
+
+function filterNotes(allNotes, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return allNotes;
+  return allNotes.filter((n) => [n.title, n.body, n.author, n.fileName || n.file].some(
+    (field) => String(field || '').toLowerCase().includes(q)
+  ));
+}
+
+function renderNotesCardsHtml(notes) {
+  if (notes.length === 0) {
+    return `<p class="muted">${notesQuery.trim() ? 'No notes match your search.' : 'No notes shared yet.'}</p>`;
+  }
+  return notes.map((n) => {
+    const name = n.fileName || n.file || '';
+    const hasOnlineFile = isOnlineRoom() && n.id && n.hasFile;
+    const canDelete = n.authorId === S.userId || isHost();
+    const canDraft = canDraftQuizFromNote(n);
+    const canPreview = hasOnlineFile && canPreviewAttachment(name);
+    return `
+      <article class="note">
+        <div class="row-between">
+          <span class="note-title">${esc(n.title)}</span>
+          <span class="muted small-text">${esc(n.author)} · ${new Date(n.ts).toLocaleDateString()}</span>
+        </div>
+        <p class="note-body">${esc(n.body) || '(attachment only)'}</p>
+        ${(name || canDelete || canDraft) ? `
+          <div class="note-actions">
+            ${canPreview ? `<button type="button" class="btn btn-quiet btn-small" data-preview-note="${esc(n.id)}" data-file-name="${esc(name)}">Preview ${esc(name)}</button>` : ''}
+            ${hasOnlineFile
+              ? `<button type="button" class="file-link" data-download-note="${esc(n.id)}" data-file-name="${esc(name)}">Download ${esc(name)}</button>`
+              : (name ? `<span class="pill">${esc(name)}</span>` : '')}
+            ${canDraft ? `<button type="button" class="btn btn-quiet btn-small" data-draft-note="${esc(n.id)}">Draft quiz from note</button>` : ''}
+            ${canDelete ? `<button type="button" class="btn btn-danger btn-small" data-del-note="${esc(n.id)}">Delete</button>` : ''}
+          </div>
+        ` : ''}
+      </article>
+    `;
+  }).join('');
+}
+
+function bindNoteCardHandlers(container) {
+  container.querySelectorAll('[data-preview-note]').forEach((btn) => {
+    btn.addEventListener('click', () => openNotePreview(btn.dataset.previewNote, btn.dataset.fileName, btn));
+  });
+  container.querySelectorAll('[data-download-note]').forEach((btn) => {
+    btn.addEventListener('click', () => downloadNoteAttachment(btn.dataset.downloadNote, btn.dataset.fileName, btn));
+  });
+  container.querySelectorAll('[data-draft-note]').forEach((btn) => {
+    btn.addEventListener('click', () => draftQuizFromNote(btn.dataset.draftNote, btn));
+  });
+  container.querySelectorAll('[data-del-note]').forEach((btn) => {
+    btn.addEventListener('click', () => deleteNote(btn.dataset.delNote));
+  });
+}
+
+async function fetchNoteBlob(noteId) {
+  const response = await fetchWithWake(
+    `${S.serverUrl}/api/communities/${encodeURIComponent(S.community.code)}/notes/${encodeURIComponent(noteId)}/file`,
+    { headers: authHeaders() }
+  );
+  if (response.status === 401) {
+    handleSessionExpired();
+    throw new Error('Session expired');
+  }
+  if (!response.ok) {
+    let msg = 'Could not load attachment';
+    try {
+      const err = await response.json();
+      if (err && err.error) msg = err.error;
+    } catch {}
+    throw new Error(msg);
+  }
+  return response.blob();
+}
+
+async function downloadNoteAttachment(noteId, fileName, btn) {
+  const original = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Downloading...';
+  }
+  try {
+    const blob = await fetchNoteBlob(noteId);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName || 'attachment';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = original;
+    }
+  }
+}
+
+function closePreviewDialog(dialog, returnFocusEl) {
+  if (activePreviewBlobUrl) {
+    URL.revokeObjectURL(activePreviewBlobUrl);
+    activePreviewBlobUrl = null;
+  }
+  if (dialog && dialog.open) dialog.close();
+  if (dialog && dialog.parentNode) dialog.parentNode.removeChild(dialog);
+  if (returnFocusEl && typeof returnFocusEl.focus === 'function') returnFocusEl.focus();
+}
+
+async function openNotePreview(noteId, fileName, triggerBtn) {
+  const original = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Loading preview...';
+  }
+  try {
+    const blob = await fetchNoteBlob(noteId);
+    const existing = document.getElementById('note-preview-dialog');
+    if (existing) closePreviewDialog(existing, null);
+
+    const dialog = document.createElement('dialog');
+    dialog.id = 'note-preview-dialog';
+    dialog.className = 'preview-dialog';
+    dialog.setAttribute('aria-labelledby', 'preview-dialog-title');
+
+    const isImage = /\.(png|jpe?g)$/i.test(fileName);
+    let bodyHtml = '';
+    if (isImage) {
+      activePreviewBlobUrl = URL.createObjectURL(blob);
+      bodyHtml = `<img src="${esc(activePreviewBlobUrl)}" alt="${esc(fileName)}">`;
+    } else {
+      const text = await blob.text();
+      bodyHtml = `<pre class="preview-text">${esc(text)}</pre>`;
+    }
+
+    dialog.innerHTML = `
+      <div class="preview-dialog-header">
+        <span class="preview-dialog-title" id="preview-dialog-title">${esc(fileName)}</span>
+        <button type="button" class="btn btn-quiet btn-small" id="preview-close-btn">Close</button>
+      </div>
+      <div class="preview-dialog-body">${bodyHtml}</div>
+      <div class="preview-dialog-footer">
+        <button type="button" class="btn btn-primary btn-small" id="preview-download-btn">Download ${esc(fileName)}</button>
+      </div>
+    `;
+    document.body.appendChild(dialog);
+
+    const onClose = () => closePreviewDialog(dialog, triggerBtn);
+    dialog.querySelector('#preview-close-btn').addEventListener('click', onClose);
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      onClose();
+    });
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) onClose();
+    });
+    dialog.querySelector('#preview-download-btn').addEventListener('click', () => {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName || 'attachment';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    dialog.querySelector('#preview-close-btn').focus();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = original;
+    }
+  }
+}
+
 function renderNotes(page) {
-  const notes = [...(S.community.notes || [])].reverse();
+  const allNotes = [...(S.community.notes || [])].reverse();
+  const filtered = filterNotes(allNotes, notesQuery);
 
   page.innerHTML = `
     <section class="card mb">
       <h2>Share notes</h2>
-      <p class="muted">Upload study notes or reference files (PDF, PNG, JPG, TXT, MD up to 2 MB).</p>
+      <p class="muted">Upload study notes or reference files (PDF, PNG, JPG, TXT, MD up to 2 MB; max 30 notes and 20 MB per room).</p>
       <form id="note-form">
         <label for="ntitle">Title</label>
         <input id="ntitle" type="text" maxlength="100" placeholder="e.g. Transformer attention cheatsheet">
@@ -2034,35 +2378,14 @@ function renderNotes(page) {
     </section>
 
     <section class="card">
-      <h2>Community notes (${notes.length})</h2>
-      ${notes.length === 0
-        ? '<p class="muted">No notes shared yet.</p>'
-        : notes.map((n) => {
-            const name = n.fileName || n.file || '';
-            const downloadHref = isOnlineRoom() && n.id && n.hasFile
-              ? `${S.serverUrl}/api/communities/${encodeURIComponent(S.community.code)}/notes/${encodeURIComponent(n.id)}/file?token=${encodeURIComponent(S.token)}`
-              : '';
-            const canDelete = n.authorId === S.userId || isHost();
-            const canDraft = canDraftQuizFromNote(n);
-            return `
-              <article class="note">
-                <div class="row-between">
-                  <span class="note-title">${esc(n.title)}</span>
-                  <span class="muted small-text">${esc(n.author)} · ${new Date(n.ts).toLocaleDateString()}</span>
-                </div>
-                <p class="note-body">${esc(n.body) || '(attachment only)'}</p>
-                ${(name || canDelete || canDraft) ? `
-                  <div class="note-actions">
-                    ${downloadHref
-                      ? `<a class="file-link" href="${esc(downloadHref)}" download="${esc(name)}">Download ${esc(name)}</a>`
-                      : (name ? `<span class="pill">${esc(name)}</span>` : '')}
-                    ${canDraft ? `<button type="button" class="btn btn-quiet btn-small" data-draft-note="${esc(n.id)}">Draft quiz from note</button>` : ''}
-                    ${canDelete ? `<button type="button" class="btn btn-danger btn-small" data-del-note="${esc(n.id)}">Delete</button>` : ''}
-                  </div>
-                ` : ''}
-              </article>
-            `;
-          }).join('')}
+      <div class="row-between mb">
+        <h2 style="margin-bottom:0" id="notes-count-heading">Community notes (${filtered.length}${notesQuery.trim() ? ` of ${allNotes.length}` : ''})</h2>
+      </div>
+      <div class="notes-search-bar">
+        <label for="notes-search" class="hidden">Search notes</label>
+        <input id="notes-search" type="search" value="${esc(notesQuery)}" placeholder="Search by title, body, author, or file name...">
+      </div>
+      <div id="notes-list">${renderNotesCardsHtml(filtered)}</div>
     </section>
   `;
 
@@ -2070,12 +2393,19 @@ function renderNotes(page) {
     event.preventDefault();
     addNote();
   });
-  page.querySelectorAll('[data-draft-note]').forEach((btn) => {
-    btn.addEventListener('click', () => draftQuizFromNote(btn.dataset.draftNote, btn));
+
+  const searchInput = document.getElementById('notes-search');
+  const listEl = document.getElementById('notes-list');
+  const countHeading = document.getElementById('notes-count-heading');
+  searchInput.addEventListener('input', () => {
+    notesQuery = searchInput.value;
+    const matches = filterNotes([...(S.community.notes || [])].reverse(), notesQuery);
+    countHeading.textContent = `Community notes (${matches.length}${notesQuery.trim() ? ` of ${allNotes.length}` : ''})`;
+    listEl.innerHTML = renderNotesCardsHtml(matches);
+    bindNoteCardHandlers(listEl);
   });
-  page.querySelectorAll('[data-del-note]').forEach((btn) => {
-    btn.addEventListener('click', () => deleteNote(btn.dataset.delNote));
-  });
+
+  bindNoteCardHandlers(listEl);
 }
 
 async function draftQuizFromNote(noteId, btn) {
@@ -2432,7 +2762,6 @@ async function setTodayTopic() {
   }
 
   S.community.todayTopic = topic;
-  S.community.topics = [];
   S.community.updatedAt = Date.now();
   saveState();
   persistOfflineRegistry();
@@ -2590,12 +2919,24 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-setInterval(async () => {
+const POLL_INTERVAL_MS = 15_000;
+const IDLE_PAUSE_MS = 5 * 60_000;
+
+function markUserActive() {
+  lastActivityAt = Date.now();
+}
+
+['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach((evt) => {
+  document.addEventListener(evt, markUserActive, { passive: true });
+});
+
+async function runPollCycle() {
   if (document.hidden || !S || !S.community) return;
   if (!isOnlineRoom()) {
     persistOfflineRegistry();
     return;
   }
+  if (Date.now() - lastActivityAt > IDLE_PAUSE_MS) return;
   if (pollInFlight || view === 'quiz' || view === 'practice') return;
   pollInFlight = true;
   try {
@@ -2612,7 +2953,16 @@ setInterval(async () => {
   } finally {
     pollInFlight = false;
   }
-}, 5000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    markUserActive();
+    runPollCycle();
+  }
+});
+
+setInterval(runPollCycle, POLL_INTERVAL_MS);
 
 /* ================= BOOT ================= */
 

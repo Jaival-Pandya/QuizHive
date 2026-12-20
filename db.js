@@ -19,6 +19,8 @@ const DB_FILE = process.env.QUIZHIVE_DB_FILE || path.join(__dirname, 'db.json');
 const DB_TMP = DB_FILE + '.tmp';
 
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MB per note attachment
+const MAX_NOTES_PER_COMMUNITY = 30;
+const MAX_ATTACHMENT_TOTAL_BYTES = 20 * 1024 * 1024; // 20 MB total attachments per community
 const MAX_MEMBERS = 50;
 const DEFAULT_TIMEZONE = 'Asia/Kolkata';
 
@@ -91,6 +93,7 @@ function normalizeFileCommunity(community) {
   community.members = community.members || [];
   community.customQuizzes = community.customQuizzes || [];
   community.weeklySnapshots = community.weeklySnapshots || [];
+  community.reviews = community.reviews || {};
   community.timezone = isValidTimezone(community.timezone) ? community.timezone : DEFAULT_TIMEZONE;
   community.updatedAt = Number(community.updatedAt || community.created || Date.now());
   for (const [date, previous] of Object.entries(community.votes)) {
@@ -231,8 +234,10 @@ const CREATE_TABLES = [
     date TEXT NOT NULL,
     score INTEGER NOT NULL,
     total INTEGER NOT NULL,
+    review JSONB,
     PRIMARY KEY (community_code, member_id, date)
   )`,
+  `ALTER TABLE results ADD COLUMN IF NOT EXISTS review JSONB`,
   `CREATE TABLE IF NOT EXISTS topic_recommendations (
     id SERIAL PRIMARY KEY,
     community_code VARCHAR(20) NOT NULL REFERENCES communities(code) ON DELETE CASCADE,
@@ -923,6 +928,7 @@ async function transferHost(code, fromMemberId, toMemberId) {
 
 async function upsertScore(code, memberId, date, score, total, opts = {}) {
   const onlyIfAbsent = !!opts.onlyIfAbsent;
+  const reviewData = opts.reviewData || null;
   if (!USE_POSTGRES) {
     const community = normalizeFileCommunity(fileDb.communities[code]);
     if (!community) return false;
@@ -933,21 +939,39 @@ async function upsertScore(code, memberId, date, score, total, opts = {}) {
     if (onlyIfAbsent && existing) return false;
     if (!onlyIfAbsent && existing && existing.score >= score) return false;
     member.results[date] = { score, total };
+    if (reviewData) {
+      community.reviews = community.reviews || {};
+      community.reviews[`${memberId}|${date}`] = {
+        date,
+        score,
+        total,
+        topic: reviewData.topic || null,
+        correct: Number(reviewData.correct || 0),
+        review: reviewData.review || [],
+      };
+    }
     community.updatedAt = Date.now();
     debouncedFileSave();
     return true;
   }
   return withTransaction(async (client) => {
     const query = onlyIfAbsent
-      ? `INSERT INTO results(community_code, member_id, date, score, total)
-         VALUES($1, $2, $3, $4, $5)
+      ? `INSERT INTO results(community_code, member_id, date, score, total, review)
+         VALUES($1, $2, $3, $4, $5, $6)
          ON CONFLICT(community_code, member_id, date) DO NOTHING`
-      : `INSERT INTO results(community_code, member_id, date, score, total)
-         VALUES($1, $2, $3, $4, $5)
+      : `INSERT INTO results(community_code, member_id, date, score, total, review)
+         VALUES($1, $2, $3, $4, $5, $6)
          ON CONFLICT(community_code, member_id, date) DO UPDATE
-           SET score = EXCLUDED.score, total = EXCLUDED.total
+           SET score = EXCLUDED.score, total = EXCLUDED.total, review = EXCLUDED.review
            WHERE EXCLUDED.score > results.score`;
-    const saved = await client.query(query, [code, memberId, date, score, total]);
+    const saved = await client.query(query, [
+      code,
+      memberId,
+      date,
+      score,
+      total,
+      reviewData ? JSON.stringify(reviewData) : null,
+    ]);
     if (!saved.rowCount) return false;
     await client.query(
       `UPDATE members
@@ -958,6 +982,48 @@ async function upsertScore(code, memberId, date, score, total, opts = {}) {
     await touchCommunity(client, code);
     return true;
   });
+}
+
+async function getMemberReview(code, memberId, date) {
+  if (!USE_POSTGRES) {
+    const community = normalizeFileCommunity(fileDb.communities[code]);
+    if (!community) return null;
+    const saved = community.reviews && community.reviews[`${memberId}|${date}`];
+    if (saved) {
+      return {
+        date: saved.date,
+        topic: saved.topic || null,
+        result: { score: saved.score, total: saved.total, correct: saved.correct },
+        review: saved.review || [],
+      };
+    }
+    const member = community.members.find((m) => m.id === memberId);
+    const res = member && member.results && member.results[date];
+    if (!res) return null;
+    return {
+      date,
+      topic: community.todayTopic || null,
+      result: { score: res.score, total: res.total, correct: res.correct ?? null },
+      review: [],
+    };
+  }
+  const { rows } = await pool.query(
+    'SELECT date, score, total, review FROM results WHERE community_code = $1 AND member_id = $2 AND date = $3',
+    [code, memberId, date]
+  );
+  if (!rows.length) return null;
+  const row = rows[0];
+  const rj = row.review && typeof row.review === 'object' ? row.review : null;
+  return {
+    date: row.date,
+    topic: rj ? rj.topic || null : null,
+    result: {
+      score: Number(row.score),
+      total: Number(row.total),
+      correct: rj && Number.isInteger(rj.correct) ? rj.correct : null,
+    },
+    review: rj && Array.isArray(rj.review) ? rj.review : [],
+  };
 }
 
 async function addRecommendation(code, memberId, name, date = todayKey()) {
@@ -1030,6 +1096,10 @@ async function castVote(code, memberId, topicName, date = todayKey()) {
 }
 
 async function addNote(code, note) {
+  const fileBuffer = note.fileData
+    ? (Buffer.isBuffer(note.fileData) ? note.fileData : Buffer.from(note.fileData, 'base64'))
+    : null;
+  const incomingBytes = fileBuffer ? fileBuffer.length : 0;
   const noteRecord = {
     id: String(note.id),
     title: note.title,
@@ -1038,24 +1108,40 @@ async function addNote(code, note) {
     authorId: note.authorId,
     fileName: note.fileName || null,
     fileMime: note.fileMime || null,
-    fileData: note.fileData || null,
+    fileData: fileBuffer ? fileBuffer.toString('base64') : null,
     ts: Number(note.ts || Date.now()),
   };
   if (!USE_POSTGRES) {
     const community = normalizeFileCommunity(fileDb.communities[code]);
-    if (!community) return false;
-    if (Buffer.isBuffer(noteRecord.fileData)) {
-      noteRecord.fileData = noteRecord.fileData.toString('base64');
+    if (!community) return { ok: false, reason: 'not_found' };
+    if (community.notes.length >= MAX_NOTES_PER_COMMUNITY) {
+      return { ok: false, reason: 'note_limit' };
+    }
+    const usedBytes = community.notes.reduce((sum, item) => {
+      if (!item.fileData) return sum;
+      return sum + Buffer.byteLength(item.fileData, 'base64');
+    }, 0);
+    if (usedBytes + incomingBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
+      return { ok: false, reason: 'storage_limit' };
     }
     community.notes.push(noteRecord);
     community.updatedAt = Date.now();
     debouncedFileSave();
-    return true;
+    return { ok: true };
   }
   return withTransaction(async (client) => {
-    const fileBuffer = noteRecord.fileData
-      ? (Buffer.isBuffer(noteRecord.fileData) ? noteRecord.fileData : Buffer.from(noteRecord.fileData, 'base64'))
-      : null;
+    const lock = await client.query('SELECT code FROM communities WHERE code = $1 FOR UPDATE', [code]);
+    if (!lock.rowCount) return { ok: false, reason: 'not_found' };
+    const { rows } = await client.query(
+      'SELECT COUNT(*)::int AS count, COALESCE(SUM(OCTET_LENGTH(file_data)), 0)::bigint AS bytes FROM notes WHERE community_code = $1',
+      [code]
+    );
+    if (rows[0].count >= MAX_NOTES_PER_COMMUNITY) {
+      return { ok: false, reason: 'note_limit' };
+    }
+    if (Number(rows[0].bytes) + incomingBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
+      return { ok: false, reason: 'storage_limit' };
+    }
     await client.query(
       `INSERT INTO notes(id, community_code, title, body, author, author_id, file_name, file_mime, file_data, ts)
        VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
@@ -1073,7 +1159,7 @@ async function addNote(code, note) {
       ]
     );
     await touchCommunity(client, code);
-    return true;
+    return { ok: true };
   });
 }
 
@@ -1179,6 +1265,7 @@ module.exports = {
   getCommunityMeta,
   getMemberByToken,
   getNoteFile,
+  getMemberReview,
   createCommunity,
   deleteCommunity,
   updateCommunityMeta,
@@ -1196,6 +1283,8 @@ module.exports = {
   health,
   isPostgres,
   MAX_ATTACHMENT_BYTES,
+  MAX_NOTES_PER_COMMUNITY,
+  MAX_ATTACHMENT_TOTAL_BYTES,
   MAX_MEMBERS,
   DEFAULT_TIMEZONE,
   isValidTimezone,

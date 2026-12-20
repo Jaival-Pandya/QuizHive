@@ -45,9 +45,11 @@ const BANK = require('./questions');
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
+const ALLOWED_ORIGIN = (process.env.ALLOWED_ORIGIN || '').trim();
 const BUILT_IN_TOPICS = Object.keys(BANK);
 const MAX_JSON_BYTES = 20 * 1024;
 const MAX_UPLOAD_BODY_BYTES = 3 * 1024 * 1024;
+const MAX_ROOM_CACHE_SIZE = 500;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const MIME_BY_EXT = {
@@ -68,9 +70,20 @@ const STATIC_ASSETS = {
   '/manifest.json': { file: 'manifest.json', contentType: 'application/manifest+json; charset=utf-8', cacheControl: 'no-cache' },
   '/sw.js': { file: 'sw.js', contentType: 'application/javascript; charset=utf-8', cacheControl: 'no-cache' },
   '/icon.svg': { file: 'icon.svg', contentType: 'image/svg+xml', cacheControl: 'public, max-age=86400' },
+  '/icon-192.png': { file: 'icon-192.png', contentType: 'image/png', cacheControl: 'public, max-age=86400' },
+  '/icon-512.png': { file: 'icon-512.png', contentType: 'image/png', cacheControl: 'public, max-age=86400' },
 };
 
 const staticCache = new Map();
+
+function computeHtmlCsp(htmlBuffer) {
+  const html = htmlBuffer.toString('utf8');
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/i);
+  const hashPart = scriptMatch
+    ? ` 'sha256-${crypto.createHash('sha256').update(scriptMatch[1]).digest('base64')}'`
+    : '';
+  return `default-src 'self'; script-src 'self'${hashPart}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`;
+}
 
 function loadStaticAsset(asset) {
   if (IS_PRODUCTION && staticCache.has(asset.file)) {
@@ -80,9 +93,59 @@ function loadStaticAsset(asset) {
   if (!fs.existsSync(filePath)) return null;
   const body = fs.readFileSync(filePath);
   const etag = '"' + crypto.createHash('sha1').update(body).digest('hex').slice(0, 16) + '"';
-  const entry = { body, etag, contentType: asset.contentType, cacheControl: asset.cacheControl };
+  const csp = asset.file === 'index.html' ? computeHtmlCsp(body) : null;
+  const entry = { body, etag, contentType: asset.contentType, cacheControl: asset.cacheControl, csp };
   if (IS_PRODUCTION) staticCache.set(asset.file, entry);
   return entry;
+}
+
+/* ---------------- room metadata / auth cache (LRU) ---------------- */
+
+function createRoomCache(maxSize = MAX_ROOM_CACHE_SIZE) {
+  const map = new Map();
+  return {
+    get(code) {
+      const entry = map.get(code);
+      if (!entry) return null;
+      // Refresh LRU order.
+      map.delete(code);
+      map.set(code, entry);
+      return entry;
+    },
+    set(code, community) {
+      if (!community) return;
+      if (map.has(code)) map.delete(code);
+      else if (map.size >= maxSize) {
+        const oldestKey = map.keys().next().value;
+        map.delete(oldestKey);
+      }
+      const tokens = new Map();
+      for (const m of community.members || []) {
+        if (m.token) tokens.set(m.token, m.id);
+      }
+      map.set(code, {
+        updatedAt: Number(community.updatedAt),
+        rolloverDate: community.rolloverDate,
+        timezone: community.timezone || Store.DEFAULT_TIMEZONE,
+        tokens,
+      });
+    },
+    delete(code) {
+      map.delete(code);
+    },
+    matchToken(entry, candidate) {
+      if (!entry || !candidate) return null;
+      const candBuf = Buffer.from(candidate);
+      let matchedId = null;
+      for (const [storedToken, memberId] of entry.tokens.entries()) {
+        const storedBuf = Buffer.from(storedToken);
+        if (storedBuf.length === candBuf.length && crypto.timingSafeEqual(storedBuf, candBuf)) {
+          matchedId = memberId;
+        }
+      }
+      return matchedId;
+    },
+  };
 }
 
 /* ---------------- rate limiting ---------------- */
@@ -90,6 +153,7 @@ function loadStaticAsset(asset) {
 const RATE_LIMITS = {
   create: { max: Number(process.env.RATE_LIMIT_CREATE) || 15, windowMs: 60_000 },
   join: { max: Number(process.env.RATE_LIMIT_JOIN) || 30, windowMs: 60_000 },
+  noteUpload: { max: Number(process.env.RATE_LIMIT_UPLOAD) || 10, windowMs: 60_000 },
   gemini: { max: Number(process.env.RATE_LIMIT_GEMINI) || 5, windowMs: 60_000 },
 };
 
@@ -127,8 +191,13 @@ function createRateLimiter() {
 }
 
 function getClientIp(req) {
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (cfIp) return String(cfIp).trim();
   const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) return String(forwarded).split(',')[0].trim();
+  if (forwarded) {
+    const hops = String(forwarded).split(',').map((h) => h.trim()).filter(Boolean);
+    if (hops.length) return hops[hops.length - 1];
+  }
   return req.socket?.remoteAddress || 'unknown';
 }
 
@@ -174,6 +243,7 @@ function deterministicQuestions(bank, code, topic, date = Store.todayKey(), coun
     q: bank[index][0],
     opts: bank[index][1],
     ans: bank[index][2],
+    ...(bank[index][3] ? { explanation: bank[index][3] } : {}),
   }));
 }
 
@@ -202,10 +272,15 @@ function requireHostOrAuthor(community, member, authorId) {
 function getQuizBank(community, topic, today = Store.todayKey(community.timezone)) {
   if (!topic) return null;
   if (BANK[topic]) return BANK[topic];
-  const custom = (community.customQuizzes || []).find(
-    (quiz) => quiz.topic.toLowerCase() === topic.toLowerCase() && quiz.date === today
-  );
-  return custom ? custom.questions.map((question) => [question.q, question.opts, question.ans]) : null;
+  const target = topic.toLowerCase();
+  const quizzes = community.customQuizzes || [];
+  const exactToday = quizzes.find((quiz) => quiz.topic.toLowerCase() === target && quiz.date === today);
+  if (exactToday) return exactToday.questions.map((question) => [question.q, question.opts, question.ans]);
+  // Fallback: most recent host-authored custom quiz for that topic (handles ahead-of-time prep across midnight).
+  const latestHost = quizzes
+    .filter((quiz) => quiz.topic.toLowerCase() === target && quiz.source === 'host')
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0];
+  return latestHost ? latestHost.questions.map((question) => [question.q, question.opts, question.ans]) : null;
 }
 
 function validateCustomQuestions(questions) {
@@ -226,6 +301,34 @@ function normalizeCustomQuestions(questions) {
   }));
 }
 
+const GEMINI_QUIZ_SCHEMA = {
+  type: 'ARRAY',
+  minItems: 5,
+  maxItems: 5,
+  items: {
+    type: 'OBJECT',
+    required: ['q', 'opts', 'ans'],
+    properties: {
+      q: { type: 'STRING' },
+      opts: {
+        type: 'ARRAY',
+        minItems: 4,
+        maxItems: 4,
+        items: { type: 'STRING' },
+      },
+      ans: { type: 'INTEGER' },
+    },
+  },
+};
+
+function stripCodeFences(rawText) {
+  return String(rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+}
+
 async function generateGeminiQuiz(promptText) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`;
   let response;
@@ -240,7 +343,10 @@ async function generateGeminiQuiz(promptText) {
             parts: [{ text: promptText }],
           },
         ],
-        generationConfig: { responseMimeType: 'application/json' },
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: GEMINI_QUIZ_SCHEMA,
+        },
       }),
     });
   } catch {
@@ -252,7 +358,8 @@ async function generateGeminiQuiz(promptText) {
   const payload = await response.json();
   let questions;
   try {
-    questions = JSON.parse(payload.candidates?.[0]?.content?.parts?.[0]?.text);
+    const cleaned = stripCodeFences(payload.candidates?.[0]?.content?.parts?.[0]?.text);
+    questions = JSON.parse(cleaned);
   } catch {
     throw httpError('Question generator returned an invalid quiz.', 503);
   }
@@ -301,6 +408,7 @@ function scoreAnswers(questions, answers) {
       userIndex,
       correctIndex,
       isCorrect,
+      ...(questions[index].explanation ? { explanation: questions[index].explanation } : {}),
     });
   }
   return { score, total: questions.length * 40, correct, review };
@@ -391,10 +499,16 @@ function applyRateLimit(checkLimit, bucket, req, res) {
 
 function createServer() {
   const checkLimit = createRateLimiter();
+  const roomCache = createRoomCache();
 
   return http.createServer(async (req, res) => {
     setSecurityHeaders(res);
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    if (ALLOWED_ORIGIN) {
+      res.setHeader('Access-Control-Allow-Origin', ALLOWED_ORIGIN);
+      res.setHeader('Vary', 'Origin');
+    } else {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,HEAD,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
@@ -423,6 +537,7 @@ function createServer() {
         'Content-Type': asset.contentType,
         'Cache-Control': asset.cacheControl,
         ETag: asset.etag,
+        ...(asset.csp ? { 'Content-Security-Policy': asset.csp } : {}),
       };
       if (req.headers['if-none-match'] === asset.etag) {
         res.writeHead(304, headers);
@@ -509,6 +624,7 @@ function createServer() {
           }
         }
         if (!community) throw httpError('Could not allocate a unique room code. Please retry.', 503);
+        roomCache.set(community.code, community);
         return sendJson(res, 201, {
           code: community.code,
           token,
@@ -537,7 +653,9 @@ function createServer() {
           if (joined.reason === 'full') throw httpError('Community is full (50 max)', 403);
           throw httpError('Unable to join community', 400);
         }
+        roomCache.delete(joinCode);
         const community = await Store.getCommunity(joinCode);
+        roomCache.set(joinCode, community);
         return sendJson(res, 201, {
           code: community.code,
           token,
@@ -552,10 +670,27 @@ function createServer() {
         : String(body.code || '').trim().toUpperCase();
       if (!code || !/^[A-Z0-9]{4,20}$/.test(code)) throw httpError('Route not found', 404);
 
-      const meta = await Store.getCommunityMeta(code);
-      if (!meta) throw httpError('Community not found', 404);
-
       const token = extractToken(req, url, body);
+      const isStateCheck = req.method === 'GET' && pathParts[0] === 'api' && pathParts[1] === 'communities' && pathParts[3] === 'state';
+      const sinceParam = url.searchParams.get('since');
+
+      // Fast path: serve unchanged state polls directly from memory without querying PostgreSQL.
+      if (isStateCheck && sinceParam !== null) {
+        const cached = roomCache.get(code);
+        if (cached && cached.rolloverDate === Store.todayKey(cached.timezone)) {
+          const cachedMemberId = roomCache.matchToken(cached, token);
+          if (cachedMemberId && sinceParam === String(cached.updatedAt)) {
+            return sendJson(res, 200, { unchanged: true, updatedAt: cached.updatedAt, memberId: cachedMemberId });
+          }
+        }
+      }
+
+      const meta = await Store.getCommunityMeta(code);
+      if (!meta) {
+        roomCache.delete(code);
+        throw httpError('Community not found', 404);
+      }
+
       const member = await Store.getMemberByToken(code, token);
       if (!member) throw httpError('Invalid token', 401);
 
@@ -564,22 +699,29 @@ function createServer() {
       let rolled = false;
       if (meta.rolloverDate !== today) {
         rolled = await Store.rolloverCommunity(code, today);
+        roomCache.delete(code);
       }
 
       // Lightweight change-detection state endpoint
-      if (req.method === 'GET' && pathParts[0] === 'api' && pathParts[1] === 'communities' && pathParts[3] === 'state') {
+      if (isStateCheck) {
         const currentMeta = rolled ? await Store.getCommunityMeta(code) : meta;
-        const sinceParam = url.searchParams.get('since');
         if (sinceParam !== null && !rolled && sinceParam === String(currentMeta.updatedAt)) {
           return sendJson(res, 200, { unchanged: true, updatedAt: currentMeta.updatedAt, memberId: member.id });
         }
         const community = await Store.getCommunity(code);
+        roomCache.set(code, community);
         return sendJson(res, 200, {
           unchanged: false,
           updatedAt: community.updatedAt,
           memberId: member.id,
           community: Store.publicCommunity(community),
         });
+      }
+
+      if (req.method === 'GET' && pathParts[0] === 'api' && pathParts[1] === 'communities' && pathParts[3] === 'review') {
+        const review = await Store.getMemberReview(code, member.id, today);
+        if (!review) throw httpError('No quiz submission found for today', 404);
+        return sendJson(res, 200, review);
       }
 
       if (req.method === 'GET' && pathParts[0] === 'api' && pathParts[1] === 'communities' && pathParts[3] === 'notes' && pathParts[5] === 'file') {
@@ -608,7 +750,9 @@ function createServer() {
         if (community.rolloverDate !== nextToday) {
           await Store.rolloverCommunity(code, nextToday);
         }
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 200, { ok: true, timezone: nextTz, community: Store.publicCommunity(updated) });
       }
 
@@ -617,7 +761,9 @@ function createServer() {
         const topic = String(body.topic || '').trim().slice(0, 60);
         if (!topic) throw httpError('Topic required', 400);
         await Store.updateCommunityMeta(code, body.tomorrow ? { tomorrowTopic: topic } : { todayTopic: topic });
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 200, { ok: true, community: Store.publicCommunity(updated) });
       }
 
@@ -627,7 +773,9 @@ function createServer() {
         if (!recs.length) throw httpError('No recommendations to lock', 400);
         const top = recs.reduce((best, topic) => (topic.votes > best.votes ? topic : best));
         await Store.updateCommunityMeta(code, { tomorrowTopic: top.name });
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 200, { ok: true, tomorrowTopic: top.name, community: Store.publicCommunity(updated) });
       }
 
@@ -639,7 +787,9 @@ function createServer() {
           if (result.reason === 'duplicate') throw httpError('Already recommended today', 409);
           throw httpError('Unable to add recommendation', 400);
         }
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 200, { ok: true, community: Store.publicCommunity(updated) });
       }
 
@@ -652,7 +802,9 @@ function createServer() {
           if (result.reason === 'duplicate') throw httpError('Already voted for this', 409);
           throw httpError('Unable to record vote', 400);
         }
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 200, { ok: true, community: Store.publicCommunity(updated) });
       }
 
@@ -670,12 +822,13 @@ function createServer() {
             source: 'gemini',
             createdBy: 'ai',
           });
+          roomCache.delete(code);
           bank = generated.map((q) => [q.q, q.opts, q.ans]);
         }
         const questions = deterministicQuestions(bank, community.code, community.todayTopic, today);
         return sendJson(res, 200, {
           topic: community.todayTopic,
-          questions: questions.map(({ ans, ...question }) => question),
+          questions: questions.map(({ ans, explanation, ...question }) => question),
         });
       }
 
@@ -691,12 +844,15 @@ function createServer() {
         const { review, ...result } = scoreAnswers(questions, body.answers);
         const inserted = await Store.upsertScore(code, member.id, today, result.score, result.total, {
           onlyIfAbsent: true,
+          reviewData: { topic: community.todayTopic, correct: result.correct, review },
         });
         if (!inserted) throw httpError('Already played today', 409);
+        roomCache.delete(code);
         return sendJson(res, 200, { ok: true, result, review });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/note/upload') {
+        if (!applyRateLimit(checkLimit, 'noteUpload', req, res)) return;
         if (!body.fileName) throw httpError('fileName required', 400);
         const fileName = safeFileName(body.fileName);
         const fileMime = MIME_BY_EXT[path.extname(fileName).toLowerCase()];
@@ -718,8 +874,15 @@ function createServer() {
           fileData: bytes.toString('base64'),
           ts: Date.now(),
         };
-        await Store.addNote(code, note);
+        const savedNote = await Store.addNote(code, note);
+        if (!savedNote.ok) {
+          if (savedNote.reason === 'note_limit') throw httpError(`Community note limit reached (${Store.MAX_NOTES_PER_COMMUNITY} max). Delete an old note first.`, 413);
+          if (savedNote.reason === 'storage_limit') throw httpError('Community attachment storage limit reached (20 MB max). Delete an old attachment first.', 413);
+          throw httpError('Unable to save note', 400);
+        }
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 201, { ok: true, community: Store.publicCommunity(updated), noteId: note.id });
       }
 
@@ -738,8 +901,15 @@ function createServer() {
           fileData: null,
           ts: Date.now(),
         };
-        await Store.addNote(code, note);
+        const savedNote = await Store.addNote(code, note);
+        if (!savedNote.ok) {
+          if (savedNote.reason === 'note_limit') throw httpError(`Community note limit reached (${Store.MAX_NOTES_PER_COMMUNITY} max). Delete an old note first.`, 413);
+          if (savedNote.reason === 'storage_limit') throw httpError('Community attachment storage limit reached (20 MB max). Delete an old attachment first.', 413);
+          throw httpError('Unable to save note', 400);
+        }
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 201, { ok: true, community: Store.publicCommunity(updated), noteId: note.id });
       }
 
@@ -765,11 +935,11 @@ function createServer() {
         }
         if (!applyRateLimit(checkLimit, 'gemini', req, res)) return;
         const questions = await generateGeminiQuizFromNote(note.title, sourceText);
-        return sendJson(res, 200, {
-          ok: true,
-          topic: String(note.title || 'Study Note Quiz').trim().slice(0, 60),
-          questions,
-        });
+        let topic = String(note.title || 'Study Note Quiz').trim().slice(0, 60);
+        if (BUILT_IN_TOPICS.some((t) => t.toLowerCase() === topic.toLowerCase())) {
+          topic = `${topic.slice(0, 52).trim()} (Notes)`;
+        }
+        return sendJson(res, 200, { ok: true, topic, questions });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/note/delete') {
@@ -778,7 +948,9 @@ function createServer() {
         if (!note) throw httpError('Note not found', 404);
         requireHostOrAuthor(community, member, note.authorId);
         await Store.deleteNote(code, note.id);
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 200, { ok: true, community: Store.publicCommunity(updated) });
       }
 
@@ -819,6 +991,7 @@ function createServer() {
           throw httpError('Transfer host first, or delete the community.', 403);
         }
         await Store.removeMember(code, member.id);
+        roomCache.delete(code);
         return sendJson(res, 200, { ok: true });
       }
 
@@ -828,7 +1001,9 @@ function createServer() {
         const target = community.members.find((item) => item.id === targetId);
         if (!target || target.id === community.hostId) throw httpError('Member not found', 404);
         await Store.removeMember(code, target.id);
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 200, { ok: true, community: Store.publicCommunity(updated) });
       }
 
@@ -838,13 +1013,16 @@ function createServer() {
         if (!targetId || targetId === member.id) throw httpError('Choose another member to transfer host.', 400);
         const transferred = await Store.transferHost(code, member.id, targetId);
         if (!transferred.ok) throw httpError('Member not found', 404);
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 200, { ok: true, community: Store.publicCommunity(updated) });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/delete-community') {
         requireHost(community, member);
         await Store.deleteCommunity(code);
+        roomCache.delete(code);
         return sendJson(res, 200, { ok: true });
       }
 
@@ -864,7 +1042,9 @@ function createServer() {
           source: 'host',
           createdBy: member.id,
         });
+        roomCache.delete(code);
         const updated = await Store.getCommunity(code);
+        roomCache.set(code, updated);
         return sendJson(res, 200, { ok: true, community: Store.publicCommunity(updated) });
       }
 
@@ -910,4 +1090,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { createServer, startServer, shutdown, deterministicQuestions, scoreAnswers };
+module.exports = { createServer, startServer, shutdown, deterministicQuestions, scoreAnswers, stripCodeFences, computeHtmlCsp };

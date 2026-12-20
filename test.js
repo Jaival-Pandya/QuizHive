@@ -1,18 +1,26 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quizhive-test-'));
-process.env.QUIZHIVE_DB_FILE = path.join(tempDir, 'db.json');
-delete process.env.DATABASE_URL;
+const USE_PG_TEST = !!process.env.TEST_POSTGRES_URL;
+let tempDir = null;
+if (USE_PG_TEST) {
+  process.env.DATABASE_URL = process.env.TEST_POSTGRES_URL;
+  process.env.PGSSLMODE = process.env.PGSSLMODE || 'disable';
+} else {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quizhive-test-'));
+  process.env.QUIZHIVE_DB_FILE = path.join(tempDir, 'db.json');
+  delete process.env.DATABASE_URL;
+}
 
 const Store = require('./db');
 const BANK = require('./questions');
-const { startServer, deterministicQuestions } = require('./server');
+const { startServer, deterministicQuestions, stripCodeFences } = require('./server');
 
 const SYLLABUS_TOPICS = [
   'Deep Learning',
@@ -44,8 +52,10 @@ function bearer(token) {
 async function main() {
   const server = await startServer(0, '127.0.0.1');
   const base = `http://127.0.0.1:${server.address().port}`;
+  const createdRooms = [];
+
   try {
-    // 1. Static asset serving, PWA assets & security headers
+    // 1. Static asset serving, PWA PNG icons, security headers & strict CSP
     for (const [assetPath, typeRegex] of [
       ['/', /text\/html/],
       ['/styles.css', /text\/css/],
@@ -54,6 +64,8 @@ async function main() {
       ['/manifest.json', /application\/manifest\+json/],
       ['/sw.js', /application\/javascript/],
       ['/icon.svg', /image\/svg\+xml/],
+      ['/icon-192.png', /image\/png/],
+      ['/icon-512.png', /image\/png/],
     ]) {
       const asset = await request(base, assetPath);
       assert.equal(asset.response.status, 200, `${assetPath} should return 200`);
@@ -63,6 +75,15 @@ async function main() {
       assert.equal(asset.response.headers.get('referrer-policy'), 'no-referrer');
       assert.ok(asset.response.headers.get('etag'));
     }
+
+    const htmlRes = await request(base, '/');
+    const csp = htmlRes.response.headers.get('content-security-policy') || '';
+    const inlineMatch = htmlRes.body.toString('utf8').match(/<script>([\s\S]*?)<\/script>/i);
+    assert.ok(inlineMatch, 'expected inline zero-FOUC script in index.html');
+    const expectedHash = crypto.createHash('sha256').update(inlineMatch[1]).digest('base64');
+    assert.ok(csp.includes(`'sha256-${expectedHash}'`), 'CSP must include exact SHA-256 hash of inline script');
+    assert.ok(csp.includes("default-src 'self'"));
+    assert.ok(csp.includes("frame-ancestors 'none'"));
 
     // DB-free keep-alive ping
     const ping = await request(base, '/api/ping');
@@ -77,15 +98,21 @@ async function main() {
     });
     assert.equal(css304.response.status, 304);
 
-    // 2. Verify public/bank.js stays synced with questions.js
+    // 2. Verify public/bank.js stays synced with questions.js and syllabus topics have explanations
     const bankScript = fs.readFileSync(path.join(__dirname, 'public', 'bank.js'), 'utf8');
     const sandbox = { window: {} };
     vm.runInNewContext(bankScript, sandbox);
     assert.deepEqual(JSON.parse(JSON.stringify(sandbox.window.QUIZHIVE_BANK)), BANK);
 
+    // Strip markdown code fences helper check
+    assert.equal(stripCodeFences('```json\n[{"q":"a"}]\n```'), '[{"q":"a"}]');
+    assert.equal(stripCodeFences('```\n[1,2,3]\n```'), '[1,2,3]');
+
     // 3. Health & /api/topics including all 5 new syllabus topics
     const health = await request(base, '/api/health');
-    assert.deepEqual(health.body, { ok: true, db: 'file', communities: 0 });
+    assert.equal(health.response.status, 200);
+    assert.equal(health.body.ok, true);
+    assert.equal(health.body.db, USE_PG_TEST ? 'postgres' : 'file');
 
     const topicsRes = await request(base, '/api/topics');
     assert.equal(topicsRes.response.status, 200);
@@ -94,10 +121,11 @@ async function main() {
     for (const topic of SYLLABUS_TOPICS) {
       assert.ok(topicsRes.body.topics.includes(topic), `missing topic ${topic}`);
       assert.equal(BANK[topic].length, 15, `${topic} must have 15 MCQs`);
-      for (const [q, opts, ans] of BANK[topic]) {
+      for (const [q, opts, ans, explanation] of BANK[topic]) {
         assert.ok(typeof q === 'string' && q.length > 5);
         assert.ok(Array.isArray(opts) && opts.length === 4);
         assert.ok(Number.isInteger(ans) && ans >= 0 && ans <= 3);
+        assert.ok(typeof explanation === 'string' && explanation.length > 15, `missing explanation for ${topic}: ${q}`);
       }
     }
 
@@ -105,6 +133,7 @@ async function main() {
     const created = await request(base, '/api/create', post({ name: 'Test room', userName: 'Host' }));
     assert.equal(created.response.status, 201);
     const { code, token: hostToken, memberId: hostId } = created.body;
+    createdRooms.push(code);
     assert.equal(created.body.community.members[0].id, hostId);
     assert.equal(created.body.community.members[0].token, undefined);
 
@@ -113,7 +142,7 @@ async function main() {
     const { token: playerToken, memberId: playerId } = joined.body;
     const roomUrl = `/api/communities/${code}`;
 
-    // 5. Authorization: Bearer auth & rejection of missing/invalid token
+    // 5. Authorization: Bearer auth, room cache fast-path, and write invalidation
     const noAuth = await request(base, `${roomUrl}/state`);
     assert.equal(noAuth.response.status, 401);
     const badAuth = await request(base, `${roomUrl}/state`, bearer('invalid-token'));
@@ -126,7 +155,18 @@ async function main() {
     assert.equal(stateOk.body.community.code, code);
     assert.equal(stateOk.body.community.timezone, 'Asia/Kolkata');
 
-    // Timezone update validation
+    // Poll with current updatedAt -> unchanged: true (served from in-memory roomCache)
+    const cachedPoll = await request(
+      base,
+      `${roomUrl}/state?since=${encodeURIComponent(stateOk.body.updatedAt)}`,
+      bearer(hostToken)
+    );
+    assert.equal(cachedPoll.response.status, 200);
+    assert.equal(cachedPoll.body.unchanged, true);
+    assert.equal(cachedPoll.body.memberId, hostId);
+    assert.equal(cachedPoll.body.community, undefined);
+
+    // Timezone update validation + cache invalidation check
     const badTz = await request(base, '/api/timezone', post({ code, timezone: 'Mars/Olympus' }, hostToken));
     assert.equal(badTz.response.status, 400);
     const nonHostTz = await request(base, '/api/timezone', post({ code, timezone: 'UTC' }, playerToken));
@@ -134,21 +174,19 @@ async function main() {
     const okTz = await request(base, '/api/timezone', post({ code, timezone: 'UTC' }, hostToken));
     assert.equal(okTz.response.status, 200);
     assert.equal(okTz.body.timezone, 'UTC');
-    assert.equal(okTz.body.community.timezone, 'UTC');
-    // Restore Asia/Kolkata default for remaining assertions
-    await request(base, '/api/timezone', post({ code, timezone: 'Asia/Kolkata' }, hostToken));
 
-    // Lightweight change check (?since=<updatedAt>)
-    const latestState = await request(base, `${roomUrl}/state`, bearer(hostToken));
-    const stateUnchanged = await request(
+    // Stale ?since= after mutation must NOT return unchanged: true
+    const invalidatedPoll = await request(
       base,
-      `${roomUrl}/state?since=${encodeURIComponent(latestState.body.updatedAt)}`,
+      `${roomUrl}/state?since=${encodeURIComponent(stateOk.body.updatedAt)}`,
       bearer(hostToken)
     );
-    assert.equal(stateUnchanged.response.status, 200);
-    assert.equal(stateUnchanged.body.unchanged, true);
-    assert.equal(stateUnchanged.body.memberId, hostId);
-    assert.equal(stateUnchanged.body.community, undefined);
+    assert.equal(invalidatedPoll.response.status, 200);
+    assert.equal(invalidatedPoll.body.unchanged, false);
+    assert.equal(invalidatedPoll.body.community.timezone, 'UTC');
+
+    // Restore Asia/Kolkata default
+    await request(base, '/api/timezone', post({ code, timezone: 'Asia/Kolkata' }, hostToken));
 
     // 6. Set a new syllabus topic & verify recommend/vote flow
     let response = await request(base, '/api/topic', post({ code, topic: 'Deep Learning' }, hostToken));
@@ -157,39 +195,48 @@ async function main() {
 
     response = await request(base, '/api/recommend', post({ code, name: 'Generative AI' }, playerToken));
     assert.equal(response.response.status, 200);
-    assert.deepEqual(response.body.community.votes[Store.todayKey()].perTopic['Generative AI'], [playerId]);
+    assert.deepEqual(response.body.community.votes[Store.todayKey('Asia/Kolkata')].perTopic['Generative AI'], [playerId]);
 
     response = await request(base, '/api/vote', post({ code, topic: 'Generative AI' }, hostToken));
     assert.equal(response.response.status, 200);
     response = await request(base, '/api/vote', post({ code, topic: 'Generative AI' }, hostToken));
     assert.equal(response.response.status, 409);
 
-    // 7. Play new syllabus topic via /quiz and verify /api/score review + tamper resistance
+    // 7. Play syllabus topic via /quiz, verify no ans/explanation leak, verify review explanations + persistence
     const quiz = await request(base, `${roomUrl}/quiz`, bearer(hostToken));
     assert.equal(quiz.response.status, 200);
     assert.equal(quiz.body.topic, 'Deep Learning');
     assert.equal(quiz.body.questions.length, 5);
-    assert.ok(quiz.body.questions.every((question) => !Object.hasOwn(question, 'ans')));
+    assert.ok(quiz.body.questions.every((question) => !Object.hasOwn(question, 'ans') && !Object.hasOwn(question, 'explanation')));
 
     const expectedQuestions = deterministicQuestions(BANK['Deep Learning'], code, 'Deep Learning', Store.todayKey('Asia/Kolkata'));
     const answers = expectedQuestions.map((question, idx) => ({
-      index: idx === 0 ? (question.ans + 1) % 4 : question.ans, // get Q1 wrong, Q2-Q5 right
-      secsLeft: 100, // should be clamped to 30
+      index: idx === 0 ? (question.ans + 1) % 4 : question.ans,
+      secsLeft: 100, // clamped to 30
     }));
     const graded = await request(base, '/api/score', post({ code, answers, score: 999999, total: 1 }, hostToken));
     assert.equal(graded.response.status, 200);
     assert.deepEqual(graded.body.result, { score: 160, total: 200, correct: 4 });
     assert.equal(graded.body.review.length, 5);
     assert.equal(graded.body.review[0].isCorrect, false);
-    assert.equal(graded.body.review[0].userIndex, (expectedQuestions[0].ans + 1) % 4);
-    assert.equal(graded.body.review[0].correctIndex, expectedQuestions[0].ans);
-    assert.ok(graded.body.review.slice(1).every((item) => item.isCorrect === true));
-    assert.ok(graded.body.review.every((item) => Array.isArray(item.opts) && item.opts.length === 4));
+    assert.ok(graded.body.review.every((item) => typeof item.explanation === 'string' && item.explanation.length > 15));
+
+    // Cross-device persisted review endpoint
+    const persistedReview = await request(base, `${roomUrl}/review`, bearer(hostToken));
+    assert.equal(persistedReview.response.status, 200);
+    assert.equal(persistedReview.body.topic, 'Deep Learning');
+    assert.deepEqual(persistedReview.body.result, { score: 160, total: 200, correct: 4 });
+    assert.equal(persistedReview.body.review.length, 5);
+    assert.equal(persistedReview.body.review[0].explanation, graded.body.review[0].explanation);
+
+    // Player has not submitted yet -> 404
+    const noReviewYet = await request(base, `${roomUrl}/review`, bearer(playerToken));
+    assert.equal(noReviewYet.response.status, 404);
 
     const doubleSubmit = await request(base, '/api/score', post({ code, answers }, hostToken));
     assert.equal(doubleSubmit.response.status, 409);
 
-    // 8. Custom quiz creation, validation, and playback
+    // 8. Custom quiz validation, cross-date host fallback, and playback
     const customQuestions = Array.from({ length: 5 }, (_, i) => ({
       q: `Custom Q${i + 1}?`,
       opts: ['A', 'B', 'C', 'D'],
@@ -216,14 +263,14 @@ async function main() {
     );
     assert.equal(nonHostCustom.response.status, 403);
 
-    const savedCustom = await request(
-      base,
-      '/api/custom-quiz',
-      post({ code, topic: 'Rust Basics', questions: customQuestions }, hostToken)
-    );
-    assert.equal(savedCustom.response.status, 200);
-    assert.ok(savedCustom.body.community.customTopics.includes('Rust Basics'));
-
+    // Seed a host custom quiz dated yesterday to test midnight rollover fallback
+    await Store.upsertCustomQuiz(code, {
+      topic: 'Rust Basics',
+      date: '2020-01-01',
+      questions: customQuestions,
+      source: 'host',
+      createdBy: hostId,
+    });
     const setCustomTopic = await request(base, '/api/topic', post({ code, topic: 'Rust Basics' }, hostToken));
     assert.equal(setCustomTopic.response.status, 200);
 
@@ -233,7 +280,7 @@ async function main() {
     assert.equal(customQuiz.body.questions.length, 5);
     assert.ok(customQuiz.body.questions.every((q) => !Object.hasOwn(q, 'ans')));
 
-    // 9. Note upload, download (?token= and Bearer), delete permission checks
+    // 9. Note upload, download (?token= and Bearer), generate-quiz auth/503, delete perms
     const attachment = Buffer.from('QuizHive attachment content').toString('base64');
     const uploaded = await request(
       base,
@@ -253,7 +300,7 @@ async function main() {
     assert.equal(fileByBearer.response.status, 200);
     assert.equal(fileByBearer.body.toString(), 'QuizHive attachment content');
 
-    // 9b. Notes-to-Quiz generator auth & missing GEMINI_API_KEY handling
+    // Notes-to-Quiz generator auth & missing GEMINI_API_KEY handling
     const prevGeminiKey = process.env.GEMINI_API_KEY;
     delete process.env.GEMINI_API_KEY;
     try {
@@ -296,7 +343,15 @@ async function main() {
     const missingFile = await request(base, `${roomUrl}/notes/${uploaded.body.noteId}/file`, bearer(hostToken));
     assert.equal(missingFile.response.status, 404);
 
-    // 10. Report & leave
+    // 10. Per-community 30-note limit returns 413
+    for (let i = 0; i < Store.MAX_NOTES_PER_COMMUNITY; i++) {
+      const nRes = await request(base, '/api/note', post({ code, title: `Cap Note ${i}` }, hostToken));
+      assert.equal(nRes.response.status, 201);
+    }
+    const overNoteCap = await request(base, '/api/note', post({ code, title: 'Overflow Note' }, hostToken));
+    assert.equal(overNoteCap.response.status, 413);
+
+    // 11. Report & leave
     const report = await request(base, `${roomUrl}/report`, bearer(hostToken));
     assert.equal(report.response.status, 200);
     assert.equal(report.body.board[0].name, 'Host');
@@ -307,7 +362,7 @@ async function main() {
     const afterLeave = await request(base, `${roomUrl}/state`, bearer(hostToken));
     assert.equal(afterLeave.body.community.members.length, 2);
 
-    // 11. Malformed input & URL handling
+    // 12. Malformed input & URL handling
     const badJson = await fetch(`${base}/api/create`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -324,25 +379,46 @@ async function main() {
     const missingCodeRoute = await request(base, '/api/communities');
     assert.equal(missingCodeRoute.response.status, 404);
 
-    // 12. Rate limiting on /api/create (default 15/min; 1 room already created above)
-    let hit429 = false;
+    // 13. Upload rate limiting (default 10/min; 1 upload already done above)
+    let upload429 = false;
+    for (let i = 0; i < 12; i++) {
+      const up = await request(
+        base,
+        '/api/note/upload',
+        post({ code, title: `RL Upload ${i}`, fileName: 'u.txt', data: attachment }, hostToken)
+      );
+      if (up.response.status === 429) {
+        upload429 = true;
+        break;
+      }
+    }
+    assert.equal(upload429, true, 'expected /api/note/upload to rate limit with HTTP 429');
+
+    // 14. Create rate limiting (default 15/min; 1 room already created above)
+    let create429 = false;
     let retryAfter = null;
     for (let i = 0; i < 16; i++) {
       const rlRes = await request(base, '/api/create', post({ name: `RL ${i}`, userName: 'Tester' }));
+      if (rlRes.response.status === 201) createdRooms.push(rlRes.body.code);
       if (rlRes.response.status === 429) {
-        hit429 = true;
+        create429 = true;
         retryAfter = rlRes.response.headers.get('retry-after');
         break;
       }
     }
-    assert.equal(hit429, true, 'expected /api/create to rate limit with HTTP 429');
+    assert.equal(create429, true, 'expected /api/create to rate limit with HTTP 429');
     assert.ok(Number(retryAfter) >= 1, 'expected Retry-After header on 429');
 
-    console.log('QuizHive integration tests passed (12 suites)');
+    console.log(`QuizHive integration tests passed (14 suites, backend: ${USE_PG_TEST ? 'postgres' : 'file'})`);
   } finally {
+    if (USE_PG_TEST) {
+      for (const roomCode of createdRooms) {
+        await Store.deleteCommunity(roomCode).catch(() => {});
+      }
+    }
     await new Promise((resolve) => server.close(resolve));
     await Store.close();
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 

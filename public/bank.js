@@ -2029,7 +2029,8 @@ window.QUIZHIVE_BANK = {
         "Tanh",
         "Identity"
       ],
-      1
+      1,
+      "Sigmoid squashes any real number into (0, 1), making its output interpretable as a binary probability."
     ],
     [
       "Which activation function converts raw logits into a probability distribution summing to 1?",
@@ -2039,7 +2040,8 @@ window.QUIZHIVE_BANK = {
         "Step",
         "Leaky ReLU"
       ],
-      0
+      0,
+      "Softmax exponentiates and normalizes a vector of logits so all class probabilities are positive and sum to 1."
     ],
     [
       "Which loss function is standard for multi-class classification tasks?",
@@ -2049,7 +2051,8 @@ window.QUIZHIVE_BANK = {
         "Cross-entropy",
         "Hinge distance"
       ],
-      2
+      2,
+      "Cross-entropy measures the divergence between predicted class probabilities and the true class label."
     ],
     [
       "Which algorithm computes gradients of the loss with respect to each weight during training?",
@@ -2059,7 +2062,8 @@ window.QUIZHIVE_BANK = {
         "Grid search",
         "Backpropagation"
       ],
-      3
+      3,
+      "Backpropagation applies the chain rule backward through the network to compute gradients for every parameter."
     ],
     [
       "In a CNN, what is the primary purpose of a pooling layer?",
@@ -2069,7 +2073,8 @@ window.QUIZHIVE_BANK = {
         "Replace activation functions",
         "Generate random noise"
       ],
-      1
+      1,
+      "Pooling reduces the height and width of feature maps, lowering computation and increasing translation tolerance."
     ],
     [
       "What do convolutional filters (kernels) produce when slid across an input image?",
@@ -2079,7 +2084,8 @@ window.QUIZHIVE_BANK = {
         "Feature maps",
         "Word embeddings"
       ],
-      2
+      2,
+      "Each filter computes dot products over local patches to create a feature map highlighting learned patterns like edges."
     ],
     [
       "Which classic CNN architecture was among the earliest successes for handwritten digit recognition?",
@@ -2089,7 +2095,8 @@ window.QUIZHIVE_BANK = {
         "CycleGAN",
         "BERT"
       ],
-      0
+      0,
+      "LeNet pioneered stacked convolution, pooling, and fully connected layers for recognizing handwritten digits."
     ],
     [
       "What does transfer learning involve when building a CNN for a new image task?",
@@ -2099,7 +2106,8 @@ window.QUIZHIVE_BANK = {
         "Shuffling labels randomly",
         "Reusing a pretrained model and fine-tuning it"
       ],
-      3
+      3,
+      "Transfer learning starts from weights learned on a large dataset and fine-tunes them for a smaller target task."
     ],
     [
       "Which recurrent architecture uses a cell state and gates to mitigate long-term dependency issues?",
@@ -2109,7 +2117,8 @@ window.QUIZHIVE_BANK = {
         "LeNet",
         "Autoencoder"
       ],
-      1
+      1,
+      "LSTMs use forget, input, and output gates to regulate information flow along a persistent cell state."
     ],
     [
       "What is a key limitation of vanilla RNNs on long sequences?",
@@ -2119,7 +2128,8 @@ window.QUIZHIVE_BANK = {
         "They require image kernels",
         "They have no hidden state"
       ],
-      0
+      0,
+      "Repeated matrix multiplications across many time steps cause gradients to shrink exponentially during backpropagation."
     ],
     [
       "In Transformers, what mechanism lets every token weigh its relevance to every other token?",
@@ -2129,7 +2139,8 @@ window.QUIZHIVE_BANK = {
         "Self-attention",
         "Batch pruning"
       ],
-      2
+      2,
+      "Self-attention computes pairwise query-key similarities so every position directly attends to relevant context."
     ],
     [
       "What are the two competing neural networks in a GAN?",
@@ -2139,7 +2150,8 @@ window.QUIZHIVE_BANK = {
         "Perceptron and kernel",
         "Generator and discriminator"
       ],
-      3
+      3,
+      "A generator synthesizes candidate samples while a discriminator learns to distinguish real data from generated samples."
     ],
     [
       "What is the main objective of an autoencoder?",
@@ -2149,7 +2161,8 @@ window.QUIZHIVE_BANK = {
         "Classify images into ImageNet classes",
         "Generate random SQL queries"
       ],
-      0
+      0,
+      "Autoencoders minimize reconstruction error through a lower-dimensional bottleneck that learns compact representations."
     ],
     [
       "How does dropout reduce overfitting during neural network training?",
@@ -2159,7 +2172,8 @@ window.QUIZHIVE_BANK = {
         "By removing the loss function",
         "By freezing all input data"
       ],
-      1
+      1,
+      "Dropping random activations prevents neurons from co-adapting and encourages more redundant, generalizable features."
     ],
     [
       "Which optimization algorithm adapts per-parameter learning rates using first and second gradient moments?",
@@ -2169,7 +2183,8 @@ window.QUIZHIVE_BANK = {
         "Adam",
         "Softmax"
       ],
-      2
+      2,
+      "Adam maintains exponential moving averages of both gradients and squared gradients to scale each weight update."
     ]
   ],
   "Generative AI": [
@@ -2181,7 +2196,8 @@ window.QUIZHIVE_BANK = {
         "Discriminative models cannot be trained on labeled data",
         "Generative models never use probability"
       ],
-      0
+      0,
+      "Generative models capture the underlying data distribution, whereas discriminative models focus on decision boundaries between labels."
     ],
     [
       "Which category of generative model directly defines or approximates a tractable likelihood function?",
@@ -2191,7 +2207,8 @@ window.QUIZHIVE_BANK = {
         "Rule-based parser",
         "Decision stump"
       ],
-      1
+      1,
+      "Explicit density models formulate a probability density over data that can be evaluated or maximized directly."
     ],
     [
       "What failure mode happens when a generative model outputs only a few repetitive varieties of samples?",
@@ -2201,7 +2218,8 @@ window.QUIZHIVE_BANK = {
         "Mode collapse",
         "Zero-shot drift"
       ],
-      2
+      2,
+      "Mode collapse occurs when a model concentrates probability mass on a narrow subset of outputs instead of full data diversity."
     ],
     [
       "Which two terms make up the Variational Autoencoder (VAE) loss function?",
@@ -2211,7 +2229,8 @@ window.QUIZHIVE_BANK = {
         "Gini impurity and entropy",
         "Reconstruction loss and KL divergence"
       ],
-      3
+      3,
+      "Reconstruction loss preserves input fidelity while KL divergence regularizes the latent distribution toward a prior."
     ],
     [
       "What does an autoencoder learn to represent in its bottleneck layer?",
@@ -2221,7 +2240,8 @@ window.QUIZHIVE_BANK = {
         "A SQL schema",
         "A softmax lookup table"
       ],
-      1
+      1,
+      "The bottleneck forces the network to encode only the essential factors needed to rebuild the input."
     ],
     [
       "In GAN training, how do the generator and discriminator interact?",
@@ -2231,7 +2251,8 @@ window.QUIZHIVE_BANK = {
         "By sharing identical weights",
         "Via static lookup tables"
       ],
-      0
+      0,
+      "The generator tries to minimize the discriminator accuracy while the discriminator tries to maximize it."
     ],
     [
       "Which GAN variant translates images between two unpaired domains, such as horses and zebras?",
@@ -2241,7 +2262,8 @@ window.QUIZHIVE_BANK = {
         "CycleGAN",
         "WordPiece"
       ],
-      2
+      2,
+      "CycleGAN uses cycle-consistency loss so images can be translated back and forth without paired training examples."
     ],
     [
       "What does BPE (Byte Pair Encoding) do in large language models?",
@@ -2251,7 +2273,8 @@ window.QUIZHIVE_BANK = {
         "Scores image realism",
         "Splits text into subword tokens"
       ],
-      3
+      3,
+      "BPE iteratively merges frequent character pairs to represent rare and common words efficiently as subword tokens."
     ],
     [
       "Providing a few input-output examples inside a prompt before asking a new question is called?",
@@ -2261,7 +2284,8 @@ window.QUIZHIVE_BANK = {
         "Forward diffusion",
         "Mode collapse"
       ],
-      1
+      1,
+      "Few-shot prompting demonstrates the desired task format and reasoning directly in the input context."
     ],
     [
       "What technique encourages an LLM to reason through intermediate steps before giving an answer?",
@@ -2271,7 +2295,8 @@ window.QUIZHIVE_BANK = {
         "Weight decay",
         "Image compression"
       ],
-      0
+      0,
+      "Chain-of-thought prompting breaks complex problems into explicit steps, improving accuracy on multi-step reasoning."
     ],
     [
       "What is instruction tuning designed to achieve in a pretrained LLM?",
@@ -2281,7 +2306,8 @@ window.QUIZHIVE_BANK = {
         "Adapt it to follow user instructions more reliably",
         "Replace self-attention with convolutions"
       ],
-      2
+      2,
+      "Instruction tuning fine-tunes a base model on prompt-response pairs so outputs align with user intent."
     ],
     [
       "During forward diffusion, what happens to a clean training image step by step?",
@@ -2291,7 +2317,8 @@ window.QUIZHIVE_BANK = {
         "Resolution is doubled",
         "Gaussian noise is gradually added"
       ],
-      3
+      3,
+      "Forward diffusion iteratively corrupts an image with small increments of Gaussian noise until it approaches pure noise."
     ],
     [
       "Which process allows a diffusion model to generate a new image from random noise?",
@@ -2301,7 +2328,8 @@ window.QUIZHIVE_BANK = {
         "BPE decoding",
         "Max pooling"
       ],
-      0
+      0,
+      "The model learns to predict and subtract noise step by step, transforming random noise into a coherent sample."
     ],
     [
       "Which evaluation metric compares the distribution of generated images against real images using feature embeddings?",
@@ -2311,7 +2339,8 @@ window.QUIZHIVE_BANK = {
         "Accuracy score",
         "F1 score"
       ],
-      1
+      1,
+      "FID computes the distance between feature-space Gaussian statistics of real and generated image sets; lower is better."
     ],
     [
       "When an LLM states fabricated information with high confidence, what is this called?",
@@ -2321,7 +2350,8 @@ window.QUIZHIVE_BANK = {
         "Hallucination",
         "Regularization"
       ],
-      2
+      2,
+      "Hallucination occurs when probabilistic next-token prediction produces fluent text that is not grounded in fact."
     ]
   ],
   "AI Governance & Policy": [
@@ -2333,7 +2363,8 @@ window.QUIZHIVE_BANK = {
         "Unregulated scaling",
         "Vendor lock-in"
       ],
-      0
+      0,
+      "Fairness seeks to prevent unjustified disparities and discrimination in AI-assisted decisions across groups."
     ],
     [
       "What does accountability in AI governance require?",
@@ -2343,7 +2374,8 @@ window.QUIZHIVE_BANK = {
         "Training only on private spreadsheets",
         "Eliminating human oversight"
       ],
-      1
+      1,
+      "Accountability assigns identifiable owners and processes for overseeing, auditing, and remediating AI impacts."
     ],
     [
       "Which three stages are covered by AI lifecycle governance?",
@@ -2353,7 +2385,8 @@ window.QUIZHIVE_BANK = {
         "Data, model, and deployment governance",
         "Hashing, caching, and compression"
       ],
-      2
+      2,
+      "Effective governance controls data sourcing, model design and validation, and live deployment monitoring."
     ],
     [
       "Who are key stakeholders in AI governance frameworks?",
@@ -2363,7 +2396,8 @@ window.QUIZHIVE_BANK = {
         "Only academic reviewers",
         "Governments, organizations, developers, and users"
       ],
-      3
+      3,
+      "Trustworthy AI involves regulators, deploying organizations, builders, and affected end users together."
     ],
     [
       "What is the main risk of algorithmic bias in deployed AI systems?",
@@ -2373,7 +2407,8 @@ window.QUIZHIVE_BANK = {
         "Smaller memory footprint",
         "Lower training cost"
       ],
-      1
+      1,
+      "Biased data or objectives can systematically disadvantage protected or underrepresented populations."
     ],
     [
       "Which practice helps protect personal data privacy before training AI models?",
@@ -2383,7 +2418,8 @@ window.QUIZHIVE_BANK = {
         "Removing all access logs",
         "Disabling encryption"
       ],
-      0
+      0,
+      "Obtaining informed consent and stripping identifying attributes reduce privacy exposure during modeling."
     ],
     [
       "What are the OECD AI Principles?",
@@ -2393,7 +2429,8 @@ window.QUIZHIVE_BANK = {
         "International guidelines promoting trustworthy, human-centered AI",
         "A benchmark dataset for object detection"
       ],
-      2
+      2,
+      "Adopted internationally in 2019, the OECD principles encourage transparent, robust, and accountable AI systems."
     ],
     [
       "Which major regulatory framework classifies AI applications by risk level across Europe?",
@@ -2403,7 +2440,8 @@ window.QUIZHIVE_BANK = {
         "ASCII Protocol",
         "EU AI Act"
       ],
-      3
+      3,
+      "The EU AI Act applies stricter compliance obligations to higher-risk AI uses and bans unacceptable-risk systems."
     ],
     [
       "What is the primary purpose of AI risk management?",
@@ -2413,7 +2451,8 @@ window.QUIZHIVE_BANK = {
         "Maximizing parameter counts",
         "Speeding up data scraping"
       ],
-      1
+      1,
+      "Risk management proactively maps technical and societal failure modes so mitigations are built before launch."
     ],
     [
       "What does model auditing primarily verify?",
@@ -2423,7 +2462,8 @@ window.QUIZHIVE_BANK = {
         "GPU clock frequencies",
         "Domain name registration"
       ],
-      0
+      0,
+      "Audits evaluate accuracy, bias metrics, documentation, and policy compliance independently."
     ],
     [
       "Why is Explainable AI (XAI) important in high-stakes decisions?",
@@ -2433,7 +2473,8 @@ window.QUIZHIVE_BANK = {
         "It helps humans interpret and scrutinize model predictions",
         "It eliminates model weights"
       ],
-      2
+      2,
+      "Interpretability lets stakeholders inspect why a recommendation was made and challenge faulty reasoning."
     ],
     [
       "Which technique explains an individual prediction by approximating the model locally around that input?",
@@ -2443,7 +2484,8 @@ window.QUIZHIVE_BANK = {
         "DCGAN",
         "LIME"
       ],
-      3
+      3,
+      "LIME perturbs a single input to fit a simple interpretable surrogate model around that specific prediction."
     ],
     [
       "What cooperative game-theory concept underpins SHAP explanations?",
@@ -2453,7 +2495,8 @@ window.QUIZHIVE_BANK = {
         "KL divergence",
         "Fourier transforms"
       ],
-      1
+      1,
+      "Shapley values allocate a fair contribution score to each feature across possible feature coalitions."
     ],
     [
       "Why must responsible AI deployment include continuous monitoring?",
@@ -2463,7 +2506,8 @@ window.QUIZHIVE_BANK = {
         "To freeze all logs",
         "To avoid evaluating outputs"
       ],
-      0
+      0,
+      "Real-world data distributions shift over time, so ongoing checks detect accuracy loss and new bias early."
     ],
     [
       "What lesson do real-world AI failure case studies most often highlight?",
@@ -2473,7 +2517,8 @@ window.QUIZHIVE_BANK = {
         "Oversight, testing, and clear accountability are needed before and after launch",
         "Transparency slows safety"
       ],
-      2
+      2,
+      "High benchmark scores alone do not prevent harm without structured testing, monitoring, and human accountability."
     ]
   ],
   "Smart Device Integration": [
@@ -2485,7 +2530,8 @@ window.QUIZHIVE_BANK = {
         "Standalone printed manuals",
         "Offline spreadsheets"
       ],
-      1
+      1,
+      "Cyber-physical systems connect computation directly to the physical world through sensing and actuation loops."
     ],
     [
       "Which component reads environmental signals such as temperature or motion?",
@@ -2495,7 +2541,8 @@ window.QUIZHIVE_BANK = {
         "REST client",
         "Logger"
       ],
-      0
+      0,
+      "Sensors convert physical phenomena into electrical signals or digital readings for a controller to process."
     ],
     [
       "What role does a controller play in a smart device?",
@@ -2505,7 +2552,8 @@ window.QUIZHIVE_BANK = {
         "Processes sensor inputs and coordinates actions",
         "Provides battery chemistry"
       ],
-      2
+      2,
+      "Microcontrollers and single-board computers execute logic that interprets inputs and drives outputs or communication."
     ],
     [
       "What does interoperability mean across smart devices?",
@@ -2515,7 +2563,8 @@ window.QUIZHIVE_BANK = {
         "Firmware can never be updated",
         "Different devices and protocols can exchange data and work together"
       ],
-      3
+      3,
+      "Interoperable systems rely on shared standards and interfaces so heterogeneous devices integrate reliably."
     ],
     [
       "Which of these is a typical smart-device application in healthcare?",
@@ -2525,7 +2574,8 @@ window.QUIZHIVE_BANK = {
         "Manual ledger filing",
         "Paper prescription pads"
       ],
-      1
+      1,
+      "Connected wearables track vitals continuously and alert clinicians when readings cross safe thresholds."
     ],
     [
       "Why are mobile or web interfaces paired with smart devices?",
@@ -2535,7 +2585,8 @@ window.QUIZHIVE_BANK = {
         "To remove sensors",
         "To replace microcontrollers"
       ],
-      0
+      0,
+      "Companion apps present telemetry clearly and expose controls, alerts, and configuration settings to users."
     ],
     [
       "How does rule-based device automation operate?",
@@ -2545,7 +2596,8 @@ window.QUIZHIVE_BANK = {
         "By triggering actions when configured conditions are met",
         "By wiping device logs daily"
       ],
-      2
+      2,
+      "Rules map conditions such as threshold crossings or schedules directly to automated device commands."
     ],
     [
       "What enables external apps to query status or send commands to a smart device over HTTP?",
@@ -2555,7 +2607,8 @@ window.QUIZHIVE_BANK = {
         "Resistor color bands",
         "API-based device interaction"
       ],
-      3
+      3,
+      "Well-defined HTTP APIs decouple device hardware from dashboards, mobile apps, and automation workflows."
     ],
     [
       "What characterizes event-driven integration in smart-device systems?",
@@ -2565,7 +2618,8 @@ window.QUIZHIVE_BANK = {
         "Only manual polling is allowed",
         "All sensors share one static value"
       ],
-      1
+      1,
+      "Event-driven messaging reduces unnecessary polling and lets downstream services respond immediately to state changes."
     ],
     [
       "What is the main focus of integration testing for a smart device?",
@@ -2575,7 +2629,8 @@ window.QUIZHIVE_BANK = {
         "Measuring logo dimensions",
         "Writing sales copy"
       ],
-      0
+      0,
+      "Integration tests catch protocol mismatches, timing bugs, and failure paths across combined hardware and software."
     ],
     [
       "Why are monitoring and logging essential after deploying smart devices?",
@@ -2585,7 +2640,8 @@ window.QUIZHIVE_BANK = {
         "They help detect faults, track health, and debug real-world issues",
         "They disable firmware updates"
       ],
-      2
+      2,
+      "Operational telemetry gives teams visibility into connectivity drops, sensor drift, and firmware errors."
     ],
     [
       "How do fault handling and firmware updates improve device reliability?",
@@ -2595,7 +2651,8 @@ window.QUIZHIVE_BANK = {
         "By preventing remote diagnostics",
         "By recovering gracefully from errors and patching defects over time"
       ],
-      3
+      3,
+      "Resilient error recovery keeps devices usable during glitches, while updates deliver fixes and security patches."
     ],
     [
       "Which controls protect smart devices from unauthorized commands?",
@@ -2605,7 +2662,8 @@ window.QUIZHIVE_BANK = {
         "Disabling encryption",
         "Sharing default passwords"
       ],
-      1
+      1,
+      "Verifying device and user identity and restricting permissions prevent unauthorized control and tampering."
     ],
     [
       "When integrating smart devices with cloud and edge services, why process some data at the edge?",
@@ -2615,7 +2673,8 @@ window.QUIZHIVE_BANK = {
         "To make devices stop working offline",
         "To avoid privacy protections"
       ],
-      0
+      0,
+      "Edge processing handles time-sensitive decisions locally without round-tripping every signal to the cloud."
     ],
     [
       "Why is maintenance documentation important in smart-device deployments?",
@@ -2625,7 +2684,8 @@ window.QUIZHIVE_BANK = {
         "It helps teams troubleshoot, update, and sustain devices over their lifecycle",
         "It prevents interoperability"
       ],
-      2
+      2,
+      "Clear wiring, API, and runbook documentation speeds up servicing and future upgrades."
     ]
   ],
   "AI Security & Adversarial ML": [
@@ -2637,7 +2697,8 @@ window.QUIZHIVE_BANK = {
         "The attacker only reads marketing brochures",
         "The attack targets paper records"
       ],
-      1
+      1,
+      "White-box attackers can inspect internals directly, enabling gradient-based worst-case robustness testing."
     ],
     [
       "What characterizes a black-box adversarial attack?",
@@ -2647,7 +2708,8 @@ window.QUIZHIVE_BANK = {
         "Direct edit rights on the GPU driver",
         "Knowledge of every random seed"
       ],
-      0
+      0,
+      "Black-box attacks rely on querying predictions or transferability without seeing model weights or gradients."
     ],
     [
       "Which attack goal fools a trained model at test time without modifying its training data?",
@@ -2657,7 +2719,8 @@ window.QUIZHIVE_BANK = {
         "Evasion attack",
         "Defensive distillation"
       ],
-      2
+      2,
+      "Evasion attacks perturb inference inputs slightly so a fixed model outputs an incorrect prediction."
     ],
     [
       "How does a data poisoning attack compromise a machine learning model?",
@@ -2667,7 +2730,8 @@ window.QUIZHIVE_BANK = {
         "By adding dropout layers",
         "By injecting or altering training data to degrade or steer behavior"
       ],
-      3
+      3,
+      "Poisoned training samples corrupt the learned model boundary or accuracy before deployment even begins."
     ],
     [
       "What is a backdoor attack in ML security?",
@@ -2677,7 +2741,8 @@ window.QUIZHIVE_BANK = {
         "A slow learning rate",
         "A regular validation split"
       ],
-      1
+      1,
+      "Backdoors remain stealthy on clean inputs and activate only when a specific attacker-chosen trigger appears."
     ],
     [
       "What does FGSM (Fast Gradient Sign Method) use to craft an adversarial example?",
@@ -2687,7 +2752,8 @@ window.QUIZHIVE_BANK = {
         "Median database queries",
         "Huffman coding"
       ],
-      0
+      0,
+      "FGSM takes a single step in the direction of the input gradient sign to maximize loss within a small budget."
     ],
     [
       "How does PGD (Projected Gradient Descent) relate to FGSM?",
@@ -2697,7 +2763,8 @@ window.QUIZHIVE_BANK = {
         "PGD is an iterative multi-step attack projecting perturbations into a bounded region",
         "PGD is a loss metric for text translation"
       ],
-      2
+      2,
+      "PGD applies multiple smaller FGSM-like steps and projects back onto the allowed perturbation ball each iteration."
     ],
     [
       "What type of attack is the Carlini-Wagner (C&W) attack?",
@@ -2707,7 +2774,8 @@ window.QUIZHIVE_BANK = {
         "Manual labeling error",
         "Optimization-based attack"
       ],
-      3
+      3,
+      "Carlini-Wagner frames adversarial example creation as an optimization problem balancing minimal distortion and misclassification."
     ],
     [
       "Which defense detects suspicious or manipulated training samples before training?",
@@ -2717,7 +2785,8 @@ window.QUIZHIVE_BANK = {
         "Disabling evaluation metrics",
         "Removing labels from test sets"
       ],
-      1
+      1,
+      "Checking data provenance, distributions, and outliers helps catch poisoned inputs before they corrupt a model."
     ],
     [
       "What is adversarial training?",
@@ -2727,7 +2796,8 @@ window.QUIZHIVE_BANK = {
         "Blocking every user input",
         "Publishing raw API keys"
       ],
-      0
+      0,
+      "Mixing generated adversarial examples into training teaches the model to classify perturbed inputs accurately."
     ],
     [
       "Which input preprocessing technique reduces input precision (such as color bit depth) to blunt small perturbations?",
@@ -2737,7 +2807,8 @@ window.QUIZHIVE_BANK = {
         "Feature squeezing",
         "Self-attention"
       ],
-      2
+      2,
+      "Feature squeezing collapses unnecessary input detail so tiny adversarial shifts fall away or trigger detection."
     ],
     [
       "What is the aim of defensive distillation?",
@@ -2747,7 +2818,8 @@ window.QUIZHIVE_BANK = {
         "Encrypt database backups",
         "Train a smoother student model from soft probabilities to resist small perturbations"
       ],
-      3
+      3,
+      "Distillation uses softened teacher outputs to smooth gradient sensitivity, though stronger attacks can still test it."
     ],
     [
       "How can statistical detection help defend a deployed model?",
@@ -2757,7 +2829,8 @@ window.QUIZHIVE_BANK = {
         "By exposing model gradients publicly",
         "By increasing learning rates"
       ],
-      1
+      1,
+      "Statistical detectors compare incoming feature distributions against clean baselines to spot suspicious inputs."
     ],
     [
       "Why is adversarial robustness especially critical in autonomous driving?",
@@ -2767,7 +2840,8 @@ window.QUIZHIVE_BANK = {
         "Accuracy drops have no safety impact",
         "Models run only on printed maps"
       ],
-      0
+      0,
+      "Safety-critical perception systems must stay reliable even under subtle real-world or malicious alterations."
     ],
     [
       "What do certified defenses aim to provide for ML models?",
@@ -2777,7 +2851,8 @@ window.QUIZHIVE_BANK = {
         "Provable robustness guarantees within a specified perturbation bound",
         "Zero false positives on all tasks"
       ],
-      2
+      2,
+      "Certified defenses mathematically bound model output stability for any perturbation inside a given radius."
     ]
   ]
 };

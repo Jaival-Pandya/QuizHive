@@ -48,9 +48,13 @@ flowchart LR
 
 - **Community rooms:** Invite codes, `/?join=CODE` pre-fill, quick copy buttons, host/member roles, and atomic voting.
 - **Timezone-aware daily quizzes:** Configurable per-room IANA timezone (default `Asia/Kolkata`) driving daily rollover, ISO-8601 weekly standings, streaks, and Saturday reports.
-- **Installable PWA:** Web manifest, crisp SVG emblem, and service worker with network-first static caching and network-only `/api/*` requests.
+- **Installable PWA:** Web manifest with `192px` and `512px` PNG icons plus SVG emblem, and service worker (`quizhive-static-v2`) with network-first static caching and network-only `/api/*` requests.
 - **Cross-device recovery:** Safe `#restore=<CODE>:<TOKEN>` URL fragment transfer so tokens stay out of server logs and clear immediately on load.
-- **15 built-in topics:** 10 core subjects (20 MCQs each) plus 5 syllabus-grounded AI and IoT topics (15 MCQs each) synced from `questions.js`.
+- **15 built-in topics:** 10 core subjects (20 MCQs each) plus 5 syllabus-grounded AI and IoT topics (15 MCQs each, with 1-sentence answer explanations) synced from `questions.js`.
+- **Cross-device quiz review & countdown:** Today's graded review (with explanations) is stored server-side and fetched via `GET /api/communities/{code}/review` on new devices, paired with a live midnight countdown in the room timezone.
+- **Wall-clock timer & zero-DB polling:** Quiz timers track wall-clock deadlines (`250ms` updates) so backgrounding a tab cannot pause them; background polls run every 15s (pausing when hidden or idle > 5 min) and hit an in-memory LRU room cache on unchanged `?since=` checks.
+- **Notes search, preview & token-free downloads:** Live note filtering, inline accessible `<dialog>` previews for images/TXT/MD, authenticated blob downloads (no token in DOM/URLs), and per-room caps (30 notes, 20 MB total attachments).
+- **One-tap mobile sharing:** Weekly `1200x630` PNG result cards use `navigator.share` on supported mobile browsers with clean download fallback.
 - **Unscored Practice Mode & Mistake Bank:** Drill any topic with instant feedback and keyboard keys `1`-`4`. Missed questions from both Daily Quiz and Practice Mode save to `localStorage` (`quizhive_mistakes_v1`) and clear once answered correctly.
 - **Notes-to-Quiz drafts:** Hosts can draft a 5-question quiz grounded in any text, `.txt`, or `.md` note (requires `GEMINI_API_KEY`) directly into the visual Custom Quiz Builder.
 - **Shareable weekly cards:** Copy a Wordle-style text summary or download a flat `1200x630` PNG result card matching your active Light or Dark theme.
@@ -111,10 +115,12 @@ Use `GET /api/ping` for external uptime monitors during study hours:
 | `PORT` | `3000` | HTTP listen port (set automatically by Render) |
 | `DATABASE_URL` | unset | Pooled PostgreSQL URL (Neon); unset selects `db.json` |
 | `DATABASE_URL_UNPOOLED` | unset | Optional direct Neon URL used for startup DDL |
+| `ALLOWED_ORIGIN` | `*` | Optional CORS origin restriction (e.g. `https://quizhive.onrender.com`) |
 | `GEMINI_API_KEY` | unset | Optional Google Gemini key for custom/note quiz drafts |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model name used when `GEMINI_API_KEY` is set |
 | `RATE_LIMIT_CREATE` | `15` | Max `/api/create` requests per IP per 60 seconds |
 | `RATE_LIMIT_JOIN` | `30` | Max `/api/join` requests per IP per 60 seconds |
+| `RATE_LIMIT_UPLOAD` | `10` | Max `/api/note/upload` requests per IP per 60 seconds |
 | `RATE_LIMIT_GEMINI` | `5` | Max Gemini generation calls per IP per 60 seconds |
 
 New rooms default to timezone `Asia/Kolkata`. Hosts can switch the room to any valid IANA timezone in **Host panel -> Room timezone**.
@@ -134,6 +140,7 @@ Authenticated routes accept `Authorization: Bearer <token>` (preferred), JSON bo
 | `POST` | `/api/topic`, `/api/topic/lock` | Set today's topic or lock tomorrow's pick |
 | `POST` | `/api/recommend`, `/api/vote` | Recommend and vote on tomorrow's topics |
 | `GET` | `/api/communities/{code}/quiz` | Fetch today's 5 questions without answer keys |
+| `GET` | `/api/communities/{code}/review` | Fetch today's persisted quiz result and review (cross-device) |
 | `POST` | `/api/score` | Grade answers server-side and return `{ ok, result, review }` |
 | `POST` | `/api/custom-quiz` | Save 5 host-authored questions for a custom topic |
 | `POST` | `/api/note`, `/api/note/upload`, `/api/note/delete` | Create, upload (<= 2 MB), or delete notes |
@@ -155,4 +162,4 @@ npm run build
 npm test
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `npm ci`, `npm run build`, and `npm test` on every push and pull request targeting `main`.
+GitHub Actions (`.github/workflows/ci.yml`) runs two jobs on every push and pull request targeting `main`: `test` (file-store `db.json` backend) and `postgres-test` (real PostgreSQL 16 service container via `TEST_POSTGRES_URL`).

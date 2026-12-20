@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'quizhive-static-v1';
+const CACHE_NAME = 'quizhive-static-v2';
 const STATIC_URLS = [
   '/',
   '/styles.css',
@@ -8,6 +8,8 @@ const STATIC_URLS = [
   '/bank.js',
   '/manifest.json',
   '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
 ];
 
 self.addEventListener('install', (event) => {
