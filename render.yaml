@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: quizhive
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+        # Neon Free PostgreSQL connection string (set in Render dashboard).
+        # Example: postgresql://<user>:<pass>@<host>.neon.tech/<db>?sslmode=require
+      - key: GEMINI_API_KEY
+        sync: false
+        # Optional: Google Gemini API key for AI-generated custom-topic questions.
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash

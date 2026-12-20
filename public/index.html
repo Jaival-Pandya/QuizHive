@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#f6f7f9">
+<title>QuizHive | Daily Community Quizzes</title>
+<script>
+(function () {
+  var theme = 'light';
+  try {
+    var saved = localStorage.getItem('quizhive_theme');
+    if (saved === 'dark' || saved === 'light') {
+      theme = saved;
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      theme = 'dark';
+    }
+  } catch (e) {
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      theme = 'dark';
+    }
+  }
+  document.documentElement.dataset.theme = theme;
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#0f1218' : '#f6f7f9');
+})();
+</script>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="wrap">
+  <header class="site-header" id="site-header">
+    <div class="brand-group">
+      <div class="brand-mark" aria-hidden="true">QH</div>
+      <div>
+        <div class="brand-name">QuizHive</div>
+        <div class="brand-sub" id="brand-sub">Shared daily quizzes for study groups</div>
+      </div>
+    </div>
+    <button
+      type="button"
+      class="btn btn-quiet btn-small theme-toggle"
+      id="theme-toggle"
+      aria-pressed="false"
+      aria-label="Switch to dark theme"
+    >
+      <span class="theme-icon" id="theme-icon" aria-hidden="true"></span>
+      <span id="theme-label">Dark</span>
+    </button>
+  </header>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+<script src="./bank.js" defer></script>
+<script src="./app.js" defer></script>
+</body>
+</html>

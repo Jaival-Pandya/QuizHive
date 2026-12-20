@@ -1,0 +1,305 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quizhive-test-'));
+process.env.QUIZHIVE_DB_FILE = path.join(tempDir, 'db.json');
+delete process.env.DATABASE_URL;
+
+const Store = require('./db');
+const BANK = require('./questions');
+const { startServer, deterministicQuestions } = require('./server');
+
+const SYLLABUS_TOPICS = [
+  'Deep Learning',
+  'Generative AI',
+  'AI Governance & Policy',
+  'Smart Device Integration',
+  'AI Security & Adversarial ML',
+];
+
+async function request(base, route, options = {}) {
+  const response = await fetch(base + route, options);
+  const contentType = response.headers.get('content-type') || '';
+  const body = contentType.includes('application/json')
+    ? await response.json()
+    : Buffer.from(await response.arrayBuffer());
+  return { response, body };
+}
+
+function post(body, token) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return { method: 'POST', headers, body: JSON.stringify(body) };
+}
+
+function bearer(token) {
+  return { headers: { Authorization: `Bearer ${token}` } };
+}
+
+async function main() {
+  const server = await startServer(0, '127.0.0.1');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    // 1. Static asset serving & security headers
+    for (const [assetPath, typeRegex] of [
+      ['/', /text\/html/],
+      ['/styles.css', /text\/css/],
+      ['/app.js', /application\/javascript/],
+      ['/bank.js', /application\/javascript/],
+    ]) {
+      const asset = await request(base, assetPath);
+      assert.equal(asset.response.status, 200, `${assetPath} should return 200`);
+      assert.match(asset.response.headers.get('content-type'), typeRegex);
+      assert.equal(asset.response.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(asset.response.headers.get('x-frame-options'), 'DENY');
+      assert.equal(asset.response.headers.get('referrer-policy'), 'no-referrer');
+      assert.ok(asset.response.headers.get('etag'));
+    }
+
+    // ETag 304 support
+    const cssFirst = await request(base, '/styles.css');
+    const css304 = await request(base, '/styles.css', {
+      headers: { 'If-None-Match': cssFirst.response.headers.get('etag') },
+    });
+    assert.equal(css304.response.status, 304);
+
+    // 2. Verify public/bank.js stays synced with questions.js
+    const bankScript = fs.readFileSync(path.join(__dirname, 'public', 'bank.js'), 'utf8');
+    const sandbox = { window: {} };
+    vm.runInNewContext(bankScript, sandbox);
+    assert.deepEqual(JSON.parse(JSON.stringify(sandbox.window.QUIZHIVE_BANK)), BANK);
+
+    // 3. Health & /api/topics including all 5 new syllabus topics
+    const health = await request(base, '/api/health');
+    assert.deepEqual(health.body, { ok: true, db: 'file', communities: 0 });
+
+    const topicsRes = await request(base, '/api/topics');
+    assert.equal(topicsRes.response.status, 200);
+    assert.deepEqual(topicsRes.body.topics, Object.keys(BANK));
+    assert.equal(topicsRes.body.topics.length, 15);
+    for (const topic of SYLLABUS_TOPICS) {
+      assert.ok(topicsRes.body.topics.includes(topic), `missing topic ${topic}`);
+      assert.equal(BANK[topic].length, 15, `${topic} must have 15 MCQs`);
+      for (const [q, opts, ans] of BANK[topic]) {
+        assert.ok(typeof q === 'string' && q.length > 5);
+        assert.ok(Array.isArray(opts) && opts.length === 4);
+        assert.ok(Number.isInteger(ans) && ans >= 0 && ans <= 3);
+      }
+    }
+
+    // 4. Create & join room
+    const created = await request(base, '/api/create', post({ name: 'Test room', userName: 'Host' }));
+    assert.equal(created.response.status, 201);
+    const { code, token: hostToken, memberId: hostId } = created.body;
+    assert.equal(created.body.community.members[0].id, hostId);
+    assert.equal(created.body.community.members[0].token, undefined);
+
+    const joined = await request(base, '/api/join', post({ code, userName: 'Player' }));
+    assert.equal(joined.response.status, 201);
+    const { token: playerToken, memberId: playerId } = joined.body;
+    const roomUrl = `/api/communities/${code}`;
+
+    // 5. Authorization: Bearer auth & rejection of missing/invalid token
+    const noAuth = await request(base, `${roomUrl}/state`);
+    assert.equal(noAuth.response.status, 401);
+    const badAuth = await request(base, `${roomUrl}/state`, bearer('invalid-token'));
+    assert.equal(badAuth.response.status, 401);
+
+    const stateOk = await request(base, `${roomUrl}/state`, bearer(hostToken));
+    assert.equal(stateOk.response.status, 200);
+    assert.equal(stateOk.body.unchanged, false);
+    assert.equal(stateOk.body.community.code, code);
+
+    // Lightweight change check (?since=<updatedAt>)
+    const stateUnchanged = await request(
+      base,
+      `${roomUrl}/state?since=${encodeURIComponent(stateOk.body.updatedAt)}`,
+      bearer(hostToken)
+    );
+    assert.equal(stateUnchanged.response.status, 200);
+    assert.equal(stateUnchanged.body.unchanged, true);
+    assert.equal(stateUnchanged.body.community, undefined);
+
+    // 6. Set a new syllabus topic & verify recommend/vote flow
+    let response = await request(base, '/api/topic', post({ code, topic: 'Deep Learning' }, hostToken));
+    assert.equal(response.response.status, 200);
+    assert.equal(response.body.community.todayTopic, 'Deep Learning');
+
+    response = await request(base, '/api/recommend', post({ code, name: 'Generative AI' }, playerToken));
+    assert.equal(response.response.status, 200);
+    assert.deepEqual(response.body.community.votes[Store.todayKey()].perTopic['Generative AI'], [playerId]);
+
+    response = await request(base, '/api/vote', post({ code, topic: 'Generative AI' }, hostToken));
+    assert.equal(response.response.status, 200);
+    response = await request(base, '/api/vote', post({ code, topic: 'Generative AI' }, hostToken));
+    assert.equal(response.response.status, 409);
+
+    // 7. Play new syllabus topic via /quiz and verify /api/score review + tamper resistance
+    const quiz = await request(base, `${roomUrl}/quiz`, bearer(hostToken));
+    assert.equal(quiz.response.status, 200);
+    assert.equal(quiz.body.topic, 'Deep Learning');
+    assert.equal(quiz.body.questions.length, 5);
+    assert.ok(quiz.body.questions.every((question) => !Object.hasOwn(question, 'ans')));
+
+    const expectedQuestions = deterministicQuestions(BANK['Deep Learning'], code, 'Deep Learning', Store.todayKey());
+    const answers = expectedQuestions.map((question, idx) => ({
+      index: idx === 0 ? (question.ans + 1) % 4 : question.ans, // get Q1 wrong, Q2-Q5 right
+      secsLeft: 100, // should be clamped to 30
+    }));
+    const graded = await request(base, '/api/score', post({ code, answers, score: 999999, total: 1 }, hostToken));
+    assert.equal(graded.response.status, 200);
+    assert.deepEqual(graded.body.result, { score: 160, total: 200, correct: 4 });
+    assert.equal(graded.body.review.length, 5);
+    assert.equal(graded.body.review[0].isCorrect, false);
+    assert.equal(graded.body.review[0].userIndex, (expectedQuestions[0].ans + 1) % 4);
+    assert.equal(graded.body.review[0].correctIndex, expectedQuestions[0].ans);
+    assert.ok(graded.body.review.slice(1).every((item) => item.isCorrect === true));
+    assert.ok(graded.body.review.every((item) => Array.isArray(item.opts) && item.opts.length === 4));
+
+    const doubleSubmit = await request(base, '/api/score', post({ code, answers }, hostToken));
+    assert.equal(doubleSubmit.response.status, 409);
+
+    // 8. Custom quiz creation, validation, and playback
+    const customQuestions = Array.from({ length: 5 }, (_, i) => ({
+      q: `Custom Q${i + 1}?`,
+      opts: ['A', 'B', 'C', 'D'],
+      ans: i % 4,
+    }));
+    const builtInRejected = await request(
+      base,
+      '/api/custom-quiz',
+      post({ code, topic: 'deep learning', questions: customQuestions }, hostToken)
+    );
+    assert.equal(builtInRejected.response.status, 400);
+
+    const invalidCustom = await request(
+      base,
+      '/api/custom-quiz',
+      post({ code, topic: 'Custom Topic', questions: customQuestions.slice(0, 3) }, hostToken)
+    );
+    assert.equal(invalidCustom.response.status, 400);
+
+    const nonHostCustom = await request(
+      base,
+      '/api/custom-quiz',
+      post({ code, topic: 'Custom Topic', questions: customQuestions }, playerToken)
+    );
+    assert.equal(nonHostCustom.response.status, 403);
+
+    const savedCustom = await request(
+      base,
+      '/api/custom-quiz',
+      post({ code, topic: 'Rust Basics', questions: customQuestions }, hostToken)
+    );
+    assert.equal(savedCustom.response.status, 200);
+    assert.ok(savedCustom.body.community.customTopics.includes('Rust Basics'));
+
+    const setCustomTopic = await request(base, '/api/topic', post({ code, topic: 'Rust Basics' }, hostToken));
+    assert.equal(setCustomTopic.response.status, 200);
+
+    const customQuiz = await request(base, `${roomUrl}/quiz`, bearer(playerToken));
+    assert.equal(customQuiz.response.status, 200);
+    assert.equal(customQuiz.body.topic, 'Rust Basics');
+    assert.equal(customQuiz.body.questions.length, 5);
+    assert.ok(customQuiz.body.questions.every((q) => !Object.hasOwn(q, 'ans')));
+
+    // 9. Note upload, download (?token= and Bearer), delete permission checks
+    const attachment = Buffer.from('QuizHive attachment content').toString('base64');
+    const uploaded = await request(
+      base,
+      '/api/note/upload',
+      post({ code, title: 'Study notes', body: 'Unit 1 summary', fileName: 'notes.txt', data: attachment }, playerToken)
+    );
+    assert.equal(uploaded.response.status, 201);
+    const note = uploaded.body.community.notes.find((item) => item.id === uploaded.body.noteId);
+    assert.equal(note.hasFile, true);
+
+    const fileByQuery = await request(base, `${roomUrl}/notes/${uploaded.body.noteId}/file?token=${playerToken}`);
+    assert.equal(fileByQuery.response.status, 200);
+    assert.equal(fileByQuery.response.headers.get('content-type'), 'text/plain');
+    assert.equal(fileByQuery.body.toString(), 'QuizHive attachment content');
+
+    const fileByBearer = await request(base, `${roomUrl}/notes/${uploaded.body.noteId}/file`, bearer(hostToken));
+    assert.equal(fileByBearer.response.status, 200);
+    assert.equal(fileByBearer.body.toString(), 'QuizHive attachment content');
+
+    // Third member cannot delete Player's note
+    const third = await request(base, '/api/join', post({ code, userName: 'Guest' }));
+    assert.equal(third.response.status, 201);
+    const forbiddenDelete = await request(
+      base,
+      '/api/note/delete',
+      post({ code, noteId: uploaded.body.noteId }, third.body.token)
+    );
+    assert.equal(forbiddenDelete.response.status, 403);
+
+    const deleted = await request(
+      base,
+      '/api/note/delete',
+      post({ code, noteId: uploaded.body.noteId }, hostToken)
+    );
+    assert.equal(deleted.response.status, 200);
+    assert.equal(deleted.body.community.notes.length, 0);
+
+    const missingFile = await request(base, `${roomUrl}/notes/${uploaded.body.noteId}/file`, bearer(hostToken));
+    assert.equal(missingFile.response.status, 404);
+
+    // 10. Report & leave
+    const report = await request(base, `${roomUrl}/report`, bearer(hostToken));
+    assert.equal(report.response.status, 200);
+    assert.equal(report.body.board[0].name, 'Host');
+    assert.equal(report.body.board[0].pts, 160);
+
+    const left = await request(base, '/api/leave', post({ code }, playerToken));
+    assert.equal(left.response.status, 200);
+    const afterLeave = await request(base, `${roomUrl}/state`, bearer(hostToken));
+    assert.equal(afterLeave.body.community.members.length, 2);
+
+    // 11. Malformed input & URL handling
+    const badJson = await fetch(`${base}/api/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{not-json',
+    });
+    assert.equal(badJson.status, 400);
+
+    const badArray = await request(base, '/api/create', post(['bad']));
+    assert.equal(badArray.response.status, 400);
+
+    const badEncoding = await request(base, '/api/communities/%E0%A4%A/state');
+    assert.equal(badEncoding.response.status, 400);
+
+    const missingCodeRoute = await request(base, '/api/communities');
+    assert.equal(missingCodeRoute.response.status, 404);
+
+    // 12. Rate limiting on /api/create (default 15/min; 1 room already created above)
+    let hit429 = false;
+    let retryAfter = null;
+    for (let i = 0; i < 16; i++) {
+      const rlRes = await request(base, '/api/create', post({ name: `RL ${i}`, userName: 'Tester' }));
+      if (rlRes.response.status === 429) {
+        hit429 = true;
+        retryAfter = rlRes.response.headers.get('retry-after');
+        break;
+      }
+    }
+    assert.equal(hit429, true, 'expected /api/create to rate limit with HTTP 429');
+    assert.ok(Number(retryAfter) >= 1, 'expected Retry-After header on 429');
+
+    console.log('QuizHive integration tests passed (12 suites)');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await Store.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

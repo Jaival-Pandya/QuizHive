@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.local
+db.json
+db.json.tmp
+*.log
+.DS_Store
+npm-debug.log*
+.planning/
