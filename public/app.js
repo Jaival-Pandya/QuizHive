@@ -876,15 +876,17 @@ function render(preserveScroll = false) {
 
   if (!S || !S.community) {
     if (soloPractice) {
+      const savedRoom = loadRealState();
+      const hasSavedRoom = !!(savedRoom && savedRoom.community);
       if (sub) sub.textContent = 'B.Sc. AI Syllabus & General Practice';
       main.innerHTML = `
         <div class="solo-practice-bar">
           <span class="small-text" style="font-weight:600">Standalone practice mode (no room required)</span>
-          <button type="button" class="btn btn-quiet btn-small" id="exit-solo-practice-btn">Back to home</button>
+          <button type="button" class="btn btn-quiet btn-small" id="exit-solo-practice-btn">${hasSavedRoom ? 'Return to room' : 'Back to home'}</button>
         </div>
         <div id="page"></div>
       `;
-      document.getElementById('exit-solo-practice-btn').addEventListener('click', exitSoloPractice);
+      document.getElementById('exit-solo-practice-btn').addEventListener('click', () => exitSoloPractice());
       renderPractice(document.getElementById('page'));
       if (prevScroll !== null) {
         window.scrollTo({ top: prevScroll, behavior: 'instant' in window ? 'instant' : 'auto' });
@@ -960,10 +962,14 @@ function openSoloPractice(topic = null) {
   render();
 }
 
-function exitSoloPractice() {
+function exitSoloPractice(focusId = '') {
   soloPractice = false;
   PR = null;
   view = 'home';
+  if (!S || !S.community) {
+    const saved = loadRealState();
+    if (saved && saved.community && !focusId) S = saved;
+  }
   if (location.search && new URLSearchParams(location.search).has('practice')) {
     const params = new URLSearchParams(location.search);
     params.delete('practice');
@@ -971,6 +977,13 @@ function exitSoloPractice() {
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
   render();
+  if (focusId) {
+    const el = document.getElementById(focusId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.focus();
+    }
+  }
 }
 
 function applyPracticeUrlParam() {
@@ -1036,16 +1049,6 @@ function renderLanding(main) {
       </div>
     </section>
 
-    <details class="card landing-advanced">
-      <summary>Connection and offline settings</summary>
-      <label for="srvurl">Backend server URL</label>
-      <input id="srvurl" type="text" value="${esc(sameOriginUrl)}" placeholder="Leave blank for browser-only offline mode">
-      <label class="checkbox-label">
-        <input id="offlineMode" type="checkbox">
-        <span>Use browser-only offline mode (stored in this browser)</span>
-      </label>
-    </details>
-
     <div class="grid-2 landing-grid">
       <section class="card" aria-labelledby="create-heading">
         <h2 id="create-heading">Create a community</h2>
@@ -1071,6 +1074,16 @@ function renderLanding(main) {
         </form>
       </section>
     </div>
+
+    <details class="card landing-advanced">
+      <summary>Connection and offline settings</summary>
+      <label for="srvurl">Backend server URL</label>
+      <input id="srvurl" type="text" value="${esc(sameOriginUrl)}" placeholder="Leave blank for browser-only offline mode">
+      <label class="checkbox-label">
+        <input id="offlineMode" type="checkbox">
+        <span>Use browser-only offline mode (stored in this browser)</span>
+      </label>
+    </details>
   `;
 
   document.getElementById('landing-practice-btn').addEventListener('click', () => openSoloPractice(null));
@@ -1711,6 +1724,8 @@ function renderPractice(page) {
     const done = PR;
     PR = null;
     const remaining = mistakesList().length;
+    const hasSavedRoom = !!(loadRealState()?.community);
+    const showGroupBridge = soloPractice && (!S || !S.community) && !hasSavedRoom;
     page.innerHTML = `
       <section class="card center">
         <span class="pill pill-accent">${esc(done.label)}</span>
@@ -1723,10 +1738,24 @@ function renderPractice(page) {
           ${remaining ? '<button type="button" class="btn" id="pr-mistakes-btn">Practice mistakes</button>' : ''}
         </div>
       </section>
+      ${showGroupBridge ? `
+        <section class="card card-subtle mt center solo-bridge-card" aria-labelledby="group-bridge-heading">
+          <h2 id="group-bridge-heading" style="margin-bottom:6px">Study with your group</h2>
+          <p class="muted">Create or join a room for shared daily quizzes, streaks, voting, and weekly leaderboards. Your Mistake Bank carries over automatically.</p>
+          <div class="row mt" style="justify-content:center">
+            <button type="button" class="btn btn-primary" id="bridge-create-btn">Create a room</button>
+            <button type="button" class="btn btn-quiet" id="bridge-join-btn">Join with a code</button>
+          </div>
+        </section>
+      ` : ''}
     `;
     document.getElementById('pr-again-btn').addEventListener('click', () => render(true));
     const retryBtn = document.getElementById('pr-mistakes-btn');
     if (retryBtn) retryBtn.addEventListener('click', startMistakePractice);
+    const bridgeCreate = document.getElementById('bridge-create-btn');
+    if (bridgeCreate) bridgeCreate.addEventListener('click', () => exitSoloPractice('cname'));
+    const bridgeJoin = document.getElementById('bridge-join-btn');
+    if (bridgeJoin) bridgeJoin.addEventListener('click', () => exitSoloPractice('jcode'));
     return;
   }
 
