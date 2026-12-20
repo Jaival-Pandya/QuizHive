@@ -50,6 +50,7 @@ let view = 'home';
 let QZ = null;
 let PR = null;
 let practiceSelectedTopic = SYLLABUS_TOPICS[0];
+let practiceSelectedUnit = 'all';
 let customDraft = createEmptyDraft();
 let builderError = '';
 let builderDirty = false;
@@ -289,6 +290,7 @@ function recordMistake(item, topic) {
     opts: item.opts,
     ans,
     ...(item.explanation ? { explanation: item.explanation } : {}),
+    ...(item.unit ? { unit: item.unit } : {}),
     topic: topic || 'General',
     missedAt: Date.now(),
   };
@@ -953,9 +955,10 @@ function getInviteCodeFromUrl() {
 function openSoloPractice(topic = null) {
   soloPractice = true;
   view = 'practice';
+  practiceSelectedUnit = 'all';
   if (topic) {
     practiceSelectedTopic = topic;
-    startPracticeRun(topic);
+    startPracticeRun(topic, 'all');
     return;
   }
   PR = null;
@@ -1693,14 +1696,48 @@ function shuffleArray(list) {
   return arr;
 }
 
-function startPracticeRun(topic) {
+function getTopicUnits(topic) {
+  const bank = BANK[topic];
+  if (!Array.isArray(bank)) return [];
+  const counts = new Map();
+  for (const row of bank) {
+    const unit = row[4];
+    if (typeof unit === 'string' && unit.trim()) {
+      counts.set(unit, (counts.get(unit) || 0) + 1);
+    }
+  }
+  return [...counts.entries()].map(([unit, count]) => ({ unit, count }));
+}
+
+function renderUnitFilterHtml(topic, selectedUnit) {
+  const units = getTopicUnits(topic);
+  if (!units.length) return '';
+  const total = BANK[topic].length;
+  const validSelection = selectedUnit === 'all' || units.some((u) => u.unit === selectedUnit)
+    ? selectedUnit
+    : 'all';
+  return `
+    <label for="practice-unit-sel">Unit filter</label>
+    <select id="practice-unit-sel">
+      <option value="all" ${validSelection === 'all' ? 'selected' : ''}>All units (${total} questions)</option>
+      ${units.map(({ unit, count }) => `<option value="${esc(unit)}" ${validSelection === unit ? 'selected' : ''}>${esc(unit)} (${count} ${count === 1 ? 'question' : 'questions'})</option>`).join('')}
+    </select>
+  `;
+}
+
+function startPracticeRun(topic, unit = 'all') {
   const bank = BANK[topic];
   if (!bank || !bank.length) return toast('No questions available for that topic');
-  const chosen = shuffleArray(bank).slice(0, 5).map(([q, opts, ans, explanation]) => ({
+  const pool = unit && unit !== 'all'
+    ? bank.filter((row) => row[4] === unit)
+    : bank;
+  if (!pool.length) return toast('No questions available for that unit');
+  const chosen = shuffleArray(pool).slice(0, 5).map(([q, opts, ans, explanation, rowUnit]) => ({
     q,
     opts,
     ans,
     ...(explanation ? { explanation } : {}),
+    ...(rowUnit ? { unit: rowUnit } : {}),
     topic,
   }));
   PR = { mode: 'topic', label: topic, qs: chosen, i: 0, correct: 0, picked: null, removedFromBank: false };
@@ -1763,6 +1800,11 @@ function renderPractice(page) {
   const options = builtInTopics.filter((t) => Array.isArray(BANK[t]) && BANK[t].length > 0);
   if (!options.includes(practiceSelectedTopic) && options.length) {
     practiceSelectedTopic = options[0];
+    practiceSelectedUnit = 'all';
+  }
+  const availableUnits = getTopicUnits(practiceSelectedTopic);
+  if (practiceSelectedUnit !== 'all' && !availableUnits.some((u) => u.unit === practiceSelectedUnit)) {
+    practiceSelectedUnit = 'all';
   }
 
   page.innerHTML = `
@@ -1773,6 +1815,7 @@ function renderPractice(page) {
       <select id="practice-topic-sel">
         ${renderTopicOptgroups({ selectedTopic: practiceSelectedTopic, includeCounts: true })}
       </select>
+      <div id="practice-unit-wrap">${renderUnitFilterHtml(practiceSelectedTopic, practiceSelectedUnit)}</div>
       <button type="button" class="btn btn-primary mt" id="start-practice-btn">Start 5-question practice</button>
     </section>
 
@@ -1792,11 +1835,27 @@ function renderPractice(page) {
     </section>
   `;
 
+  const bindUnitListener = () => {
+    const unitSel = document.getElementById('practice-unit-sel');
+    if (unitSel) {
+      unitSel.addEventListener('change', (e) => {
+        practiceSelectedUnit = e.target.value;
+      });
+    }
+  };
+  bindUnitListener();
+
   document.getElementById('practice-topic-sel').addEventListener('change', (e) => {
     practiceSelectedTopic = e.target.value;
+    practiceSelectedUnit = 'all';
+    const wrap = document.getElementById('practice-unit-wrap');
+    if (wrap) {
+      wrap.innerHTML = renderUnitFilterHtml(practiceSelectedTopic, 'all');
+      bindUnitListener();
+    }
   });
   document.getElementById('start-practice-btn').addEventListener('click', () => {
-    startPracticeRun(practiceSelectedTopic);
+    startPracticeRun(practiceSelectedTopic, practiceSelectedUnit);
   });
   document.getElementById('practice-mistakes-btn').addEventListener('click', startMistakePractice);
   document.getElementById('clear-mistakes-btn').addEventListener('click', () => {
@@ -1817,7 +1876,7 @@ function renderPracticeQuestion(page) {
       <div class="row-between">
         <div class="row" style="gap:8px">
           <span class="pill pill-accent">${esc(PR.label)}</span>
-          <span class="pill">${esc(item.topic || 'Review')}</span>
+          ${item.unit ? `<span class="pill">${esc(item.unit)}</span>` : `<span class="pill">${esc(item.topic || 'Review')}</span>`}
         </div>
         <span class="pill tabular">Q ${PR.i + 1}/${PR.qs.length} · ${PR.correct} right</span>
       </div>

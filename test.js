@@ -22,13 +22,14 @@ const Store = require('./db');
 const BANK = require('./questions');
 const { startServer, deterministicQuestions, stripCodeFences } = require('./server');
 
-const SYLLABUS_TOPICS = [
-  'Deep Learning',
-  'Generative AI',
-  'AI Governance & Policy',
-  'Smart Device Integration',
-  'AI Security & Adversarial ML',
-];
+const SYLLABUS_TOPIC_COUNTS = {
+  'Deep Learning': 35,
+  'Generative AI': 35,
+  'AI Governance & Policy': 30,
+  'Smart Device Integration': 32,
+  'AI Security & Adversarial ML': 35,
+};
+const SYLLABUS_TOPICS = Object.keys(SYLLABUS_TOPIC_COUNTS);
 
 async function request(base, route, options = {}) {
   const response = await fetch(base + route, options);
@@ -66,6 +67,7 @@ async function main() {
       ['/icon.svg', /image\/svg\+xml/],
       ['/icon-192.png', /image\/png/],
       ['/icon-512.png', /image\/png/],
+      ['/og-image.png', /image\/png/],
     ]) {
       const asset = await request(base, assetPath);
       assert.equal(asset.response.status, 200, `${assetPath} should return 200`);
@@ -76,9 +78,19 @@ async function main() {
       assert.ok(asset.response.headers.get('etag'));
     }
 
+    const ogRes = await request(base, '/og-image.png');
+    assert.equal(ogRes.response.status, 200);
+    assert.match(ogRes.response.headers.get('content-type'), /image\/png/);
+    assert.ok(ogRes.body.length > 0 && ogRes.body.length < 300 * 1024, 'og-image.png must be non-empty and < 300 KB');
+
     const htmlRes = await request(base, '/');
+    const htmlStr = htmlRes.body.toString('utf8');
+    assert.ok(htmlStr.includes('property="og:title"'), 'missing og:title');
+    assert.ok(htmlStr.includes('property="og:description"'), 'missing og:description');
+    assert.match(htmlStr, /property="og:image"\s+content="https:\/\/[^"]+\/og-image\.png"/, 'og:image must be an absolute https:// URL');
+    assert.ok(htmlStr.includes('name="twitter:card"'), 'missing twitter:card');
     const csp = htmlRes.response.headers.get('content-security-policy') || '';
-    const inlineMatch = htmlRes.body.toString('utf8').match(/<script>([\s\S]*?)<\/script>/i);
+    const inlineMatch = htmlStr.match(/<script>([\s\S]*?)<\/script>/i);
     assert.ok(inlineMatch, 'expected inline zero-FOUC script in index.html');
     const expectedHash = crypto.createHash('sha256').update(inlineMatch[1]).digest('base64');
     assert.ok(csp.includes(`'sha256-${expectedHash}'`), 'CSP must include exact SHA-256 hash of inline script');
@@ -120,12 +132,17 @@ async function main() {
     assert.equal(topicsRes.body.topics.length, 15);
     for (const topic of SYLLABUS_TOPICS) {
       assert.ok(topicsRes.body.topics.includes(topic), `missing topic ${topic}`);
-      assert.equal(BANK[topic].length, 15, `${topic} must have 15 MCQs`);
-      for (const [q, opts, ans, explanation] of BANK[topic]) {
+      assert.equal(BANK[topic].length, SYLLABUS_TOPIC_COUNTS[topic], `${topic} must have ${SYLLABUS_TOPIC_COUNTS[topic]} MCQs`);
+      const seenPrompts = new Set();
+      for (const [q, opts, ans, explanation, unit] of BANK[topic]) {
         assert.ok(typeof q === 'string' && q.length > 5);
-        assert.ok(Array.isArray(opts) && opts.length === 4);
+        const normPrompt = q.trim().toLowerCase();
+        assert.ok(!seenPrompts.has(normPrompt), `duplicate prompt in ${topic}: ${q}`);
+        seenPrompts.add(normPrompt);
+        assert.ok(Array.isArray(opts) && opts.length === 4 && opts.every((o) => typeof o === 'string' && o.trim().length > 0));
         assert.ok(Number.isInteger(ans) && ans >= 0 && ans <= 3);
-        assert.ok(typeof explanation === 'string' && explanation.length > 15, `missing explanation for ${topic}: ${q}`);
+        assert.ok(typeof explanation === 'string' && explanation.trim().length > 15, `missing explanation for ${topic}: ${q}`);
+        assert.ok(typeof unit === 'string' && unit.startsWith('Unit '), `missing unit label for ${topic}: ${q}`);
       }
     }
 

@@ -72,6 +72,7 @@ const STATIC_ASSETS = {
   '/icon.svg': { file: 'icon.svg', contentType: 'image/svg+xml', cacheControl: 'public, max-age=86400' },
   '/icon-192.png': { file: 'icon-192.png', contentType: 'image/png', cacheControl: 'public, max-age=86400' },
   '/icon-512.png': { file: 'icon-512.png', contentType: 'image/png', cacheControl: 'public, max-age=86400' },
+  '/og-image.png': { file: 'og-image.png', contentType: 'image/png', cacheControl: 'public, max-age=86400' },
 };
 
 const staticCache = new Map();
@@ -244,6 +245,7 @@ function deterministicQuestions(bank, code, topic, date = Store.todayKey(), coun
     opts: bank[index][1],
     ans: bank[index][2],
     ...(bank[index][3] ? { explanation: bank[index][3] } : {}),
+    ...(bank[index][4] ? { unit: bank[index][4] } : {}),
   }));
 }
 
@@ -417,6 +419,7 @@ function scoreAnswers(questions, answers) {
       correctIndex,
       isCorrect,
       ...(questions[index].explanation ? { explanation: questions[index].explanation } : {}),
+      ...(questions[index].unit ? { unit: questions[index].unit } : {}),
     });
   }
   return { score, total: questions.length * 40, correct, review };
