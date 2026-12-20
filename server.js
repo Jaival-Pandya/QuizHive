@@ -4,6 +4,41 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+
+function loadEnvFile(filePath, protectedKeys) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const match = trimmed.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+    if (!match) continue;
+    const key = match[1];
+    if (protectedKeys.has(key)) continue;
+    let value = match[2].trim();
+    if (
+      value.length >= 2 &&
+      ((value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'")))
+    ) {
+      value = value.slice(1, -1);
+    }
+    process.env[key] = value;
+  }
+}
+
+if (require.main === module) {
+  // Load .env then .env.local without overriding explicit shell/host env vars.
+  const initialEnvKeys = new Set(Object.keys(process.env));
+  loadEnvFile(path.join(__dirname, '.env'), initialEnvKeys);
+  loadEnvFile(path.join(__dirname, '.env.local'), initialEnvKeys);
+}
+
 const Store = require('./db');
 const BANK = require('./questions');
 
@@ -793,7 +828,7 @@ async function shutdown(server, signal) {
 if (require.main === module) {
   startServer()
     .then((server) => {
-      console.log(`QuizHive backend listening on http://0.0.0.0:${server.address().port}`);
+      console.log(`QuizHive backend listening on http://0.0.0.0:${server.address().port} (storage: ${Store.isPostgres() ? 'postgres' : 'file'})`);
       for (const signal of ['SIGINT', 'SIGTERM']) {
         process.once(signal, () =>
           shutdown(server, signal).catch((error) => {

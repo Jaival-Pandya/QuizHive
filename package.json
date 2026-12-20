@@ -7,14 +7,25 @@
   },
   "main": "server.js",
   "scripts": {
+    "build": "node --check server.js && node --check db.js && node --check questions.js && node --check public/app.js && node --check public/bank.js && node --check test.js",
     "start": "node server.js",
     "dev": "node server.js",
     "test": "node test.js",
     "sync-bank": "node -e \"const fs=require('fs'),b=require('./questions');fs.writeFileSync('public/bank.js','// Generated from questions.js. Run npm run sync-bank to regenerate.\\nwindow.QUIZHIVE_BANK = '+JSON.stringify(b,null,2)+';\\n');\""
   },
   "dependencies": {
+    "@neon/config": "^1.18.1",
+    "@neon/env": "^2.1.30",
     "pg": "^8.11.0"
   },
-  "keywords": ["quiz", "community", "postgres", "neon", "render", "offline", "dark-mode"],
+  "keywords": [
+    "quiz",
+    "community",
+    "postgres",
+    "neon",
+    "render",
+    "offline",
+    "dark-mode"
+  ],
   "license": "MIT"
 }

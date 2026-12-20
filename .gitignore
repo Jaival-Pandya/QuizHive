@@ -7,3 +7,4 @@ db.json.tmp
 .DS_Store
 npm-debug.log*
 .planning/
+.neon

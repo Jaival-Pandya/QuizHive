@@ -9,7 +9,7 @@
 
 'use strict';
 
-const { Pool } = require('pg');
+const { Pool, Client } = require('pg');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -26,16 +26,16 @@ let fileDb = null; // { communities: {} }
 let saveTimer = null;
 let pendingFileSave = false;
 
-function buildPoolConfig() {
+function buildPoolConfig(connectionString = process.env.DATABASE_URL) {
   const config = {
-    connectionString: process.env.DATABASE_URL,
+    connectionString,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 15000,
   };
   const sslDisabled =
     process.env.PG_SSL_DISABLE === 'true' || process.env.PGSSLMODE === 'disable';
-  // Neon requires SSL. Permissive config avoids bundling custom CA certs.
-  if (!sslDisabled) config.ssl = { rejectUnauthorized: false };
+  // Neon requires SSL and presents publicly trusted TLS certificates.
+  if (!sslDisabled) config.ssl = { rejectUnauthorized: true };
   return config;
 }
 
@@ -266,6 +266,17 @@ const CREATE_TABLES = [
 ];
 
 async function createTables() {
+  const directUrl = process.env.DATABASE_URL_UNPOOLED;
+  if (directUrl && directUrl !== process.env.DATABASE_URL) {
+    const client = new Client(buildPoolConfig(directUrl));
+    await client.connect();
+    try {
+      for (const stmt of CREATE_TABLES) await client.query(stmt);
+    } finally {
+      await client.end();
+    }
+    return;
+  }
   const client = await pool.connect();
   try {
     for (const stmt of CREATE_TABLES) await client.query(stmt);
