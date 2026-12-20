@@ -351,11 +351,29 @@ async function main() {
     const overNoteCap = await request(base, '/api/note', post({ code, title: 'Overflow Note' }, hostToken));
     assert.equal(overNoteCap.response.status, 413);
 
+    // Case-insensitive built-in topic lookup: lowercase 'deep learning' still resolves to Deep Learning bank
+    const lowerSet = await request(base, '/api/topic', post({ code, topic: 'deep learning' }, hostToken));
+    assert.equal(lowerSet.response.status, 200);
+    const lowerQuiz = await request(base, `${roomUrl}/quiz`, bearer(third.body.token));
+    assert.equal(lowerQuiz.response.status, 200);
+    assert.equal(lowerQuiz.body.topic, 'Deep Learning');
+    assert.equal(lowerQuiz.body.questions.length, 5);
+    assert.ok(lowerQuiz.body.questions.every((q) => !Object.hasOwn(q, 'ans') && !Object.hasOwn(q, 'explanation')));
+    const lowerExpected = deterministicQuestions(BANK['Deep Learning'], code, 'deep learning', Store.todayKey('Asia/Kolkata'));
+    const lowerGraded = await request(
+      base,
+      '/api/score',
+      post({ code, answers: lowerExpected.map((q) => ({ index: q.ans, secsLeft: 30 })) }, third.body.token)
+    );
+    assert.equal(lowerGraded.response.status, 200);
+    assert.deepEqual(lowerGraded.body.result, { score: 200, total: 200, correct: 5 });
+    assert.ok(lowerGraded.body.review.every((r) => typeof r.explanation === 'string' && r.explanation.length > 15));
+
     // 11. Report & leave
     const report = await request(base, `${roomUrl}/report`, bearer(hostToken));
     assert.equal(report.response.status, 200);
-    assert.equal(report.body.board[0].name, 'Host');
-    assert.equal(report.body.board[0].pts, 160);
+    assert.equal(report.body.board[0].name, 'Guest');
+    assert.equal(report.body.board[0].pts, 200);
 
     const left = await request(base, '/api/leave', post({ code }, playerToken));
     assert.equal(left.response.status, 200);

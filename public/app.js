@@ -34,14 +34,22 @@ const TITLES = {
   admin: 'Host panel',
 };
 
+const SYLLABUS_TOPICS = [
+  'Deep Learning',
+  'Generative AI',
+  'AI Governance & Policy',
+  'Smart Device Integration',
+  'AI Security & Adversarial ML',
+];
 const BANK = window.QUIZHIVE_BANK || {};
 let builtInTopics = Object.keys(BANK);
 let isDemoMode = false;
+let soloPractice = false;
 let S = initInitialState();
 let view = 'home';
 let QZ = null;
 let PR = null;
-let practiceSelectedTopic = builtInTopics[0] || 'Mathematics';
+let practiceSelectedTopic = SYLLABUS_TOPICS[0];
 let customDraft = createEmptyDraft();
 let builderError = '';
 let builderDirty = false;
@@ -498,9 +506,50 @@ function hash(value) {
   return h >>> 0;
 }
 
+function resolveBuiltInTopic(topic) {
+  if (typeof topic !== 'string' || !topic.trim()) return null;
+  if (Object.hasOwn(BANK, topic)) return topic;
+  const target = topic.trim().toLowerCase();
+  return Object.keys(BANK).find((key) => key.toLowerCase() === target) || null;
+}
+
+function orderedTopicsSplit(topicsList = builtInTopics) {
+  const syllabusSet = new Set(SYLLABUS_TOPICS.map((t) => t.toLowerCase()));
+  const syllabus = SYLLABUS_TOPICS.filter((t) => topicsList.some((k) => k.toLowerCase() === t.toLowerCase()));
+  const general = topicsList.filter((t) => !syllabusSet.has(t.toLowerCase()));
+  return { syllabus, general };
+}
+
+function renderTopicOptgroups({ selectedTopic = '', customTopics = [], includeCounts = false } = {}) {
+  const { syllabus, general } = orderedTopicsSplit(builtInTopics);
+  const renderOpt = (t) => {
+    const countLabel = includeCounts && Array.isArray(BANK[t]) ? ` (${BANK[t].length} questions)` : '';
+    const isSelected = t.toLowerCase() === String(selectedTopic || '').toLowerCase();
+    return `<option value="${esc(t)}" ${isSelected ? 'selected' : ''}>${esc(t)}${countLabel}</option>`;
+  };
+  const parts = [];
+  const filteredSyllabus = includeCounts ? syllabus.filter((t) => Array.isArray(BANK[t]) && BANK[t].length > 0) : syllabus;
+  const filteredGeneral = includeCounts ? general.filter((t) => Array.isArray(BANK[t]) && BANK[t].length > 0) : general;
+  if (filteredSyllabus.length) {
+    parts.push(`<optgroup label="B.Sc. AI Syllabus">${filteredSyllabus.map(renderOpt).join('')}</optgroup>`);
+  }
+  const uniqueCustom = [...new Set(customTopics.filter((t) => t && !resolveBuiltInTopic(t)))];
+  if (uniqueCustom.length) {
+    parts.push(`<optgroup label="Custom Topics">${uniqueCustom.map((t) => {
+      const isSelected = t.toLowerCase() === String(selectedTopic || '').toLowerCase();
+      return `<option value="${esc(t)}" ${isSelected ? 'selected' : ''}>${esc(t)}</option>`;
+    }).join('')}</optgroup>`);
+  }
+  if (filteredGeneral.length) {
+    parts.push(`<optgroup label="General Subjects">${filteredGeneral.map(renderOpt).join('')}</optgroup>`);
+  }
+  return parts.join('');
+}
+
 function getQuestions(topic, n = 5) {
   const today = todayKey();
   const target = topic.toLowerCase();
+  const builtInKey = resolveBuiltInTopic(topic);
   const quizzes = S.community.customQuizzes || [];
   const exactToday = quizzes.find((q) => q.topic.toLowerCase() === target && q.date === today);
   const latestHost = !exactToday
@@ -509,7 +558,7 @@ function getQuestions(topic, n = 5) {
         .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0]
     : null;
   const custom = exactToday || latestHost;
-  const bank = BANK[topic] || (custom && custom.questions.map((q) => [q.q, q.opts, q.ans]));
+  const bank = (builtInKey && BANK[builtInKey]) || (custom && custom.questions.map((q) => [q.q, q.opts, q.ans]));
   if (!bank || bank.length < n) {
     throw new Error('No questions are available for this topic yet. Ask the host to add custom questions.');
   }
@@ -826,6 +875,22 @@ function render(preserveScroll = false) {
   if (!main) return;
 
   if (!S || !S.community) {
+    if (soloPractice) {
+      if (sub) sub.textContent = 'B.Sc. AI Syllabus & General Practice';
+      main.innerHTML = `
+        <div class="solo-practice-bar">
+          <span class="small-text" style="font-weight:600">Standalone practice mode (no room required)</span>
+          <button type="button" class="btn btn-quiet btn-small" id="exit-solo-practice-btn">Back to home</button>
+        </div>
+        <div id="page"></div>
+      `;
+      document.getElementById('exit-solo-practice-btn').addEventListener('click', exitSoloPractice);
+      renderPractice(document.getElementById('page'));
+      if (prevScroll !== null) {
+        window.scrollTo({ top: prevScroll, behavior: 'instant' in window ? 'instant' : 'auto' });
+      }
+      return;
+    }
     if (sub) sub.textContent = 'Shared daily quizzes for study groups';
     renderLanding(main);
     return;
@@ -883,15 +948,91 @@ function getInviteCodeFromUrl() {
   }
 }
 
+function openSoloPractice(topic = null) {
+  soloPractice = true;
+  view = 'practice';
+  if (topic) {
+    practiceSelectedTopic = topic;
+    startPracticeRun(topic);
+    return;
+  }
+  PR = null;
+  render();
+}
+
+function exitSoloPractice() {
+  soloPractice = false;
+  PR = null;
+  view = 'home';
+  if (location.search && new URLSearchParams(location.search).has('practice')) {
+    const params = new URLSearchParams(location.search);
+    params.delete('practice');
+    const qs = params.toString();
+    history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
+  }
+  render();
+}
+
+function applyPracticeUrlParam() {
+  try {
+    const raw = new URLSearchParams(location.search).get('practice');
+    if (!raw) return false;
+    const trimmed = raw.trim();
+    const hasRoom = !!(S && S.community);
+    if (trimmed.toLowerCase() === 'syllabus') {
+      if (hasRoom) {
+        practiceSelectedTopic = SYLLABUS_TOPICS[0];
+        view = 'practice';
+        PR = null;
+        render();
+      } else {
+        openSoloPractice(null);
+      }
+      return true;
+    }
+    const matched = resolveBuiltInTopic(trimmed);
+    if (matched) {
+      practiceSelectedTopic = matched;
+      if (hasRoom) {
+        view = 'practice';
+        startPracticeRun(matched);
+      } else {
+        openSoloPractice(matched);
+      }
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 function renderLanding(main) {
   const inviteCode = getInviteCodeFromUrl();
+  const availableSyllabus = SYLLABUS_TOPICS.filter((t) => Array.isArray(BANK[t]) && BANK[t].length > 0);
   main.innerHTML = `
     <section class="hero">
       <h1>Learn together with daily quizzes.</h1>
       <p>Create a study room, play the same five questions every day, practice missed questions, share notes, and track weekly standings.</p>
       ${inviteCode ? `<div class="hero-note">Invite code <span class="mono">${esc(inviteCode)}</span> is ready below. Enter your name to join.</div>` : ''}
       <div class="hero-actions">
+        <button type="button" class="btn btn-primary" id="landing-practice-btn">Practice syllabus</button>
         <button type="button" class="btn btn-quiet" id="try-demo-btn">Try interactive demo</button>
+      </div>
+    </section>
+
+    <section class="card syllabus-card" aria-labelledby="syllabus-heading">
+      <div class="row-between">
+        <div>
+          <h2 id="syllabus-heading" style="margin-bottom:2px">B.Sc. AI Syllabus Quick Practice</h2>
+          <p class="muted small-text">Launch a 5-question unscored quiz in one click, with explanations and no room needed.</p>
+        </div>
+      </div>
+      <div class="syllabus-grid">
+        ${availableSyllabus.map((topic) => `
+          <button type="button" class="syllabus-btn" data-quick-syllabus="${esc(topic)}">
+            <span class="syllabus-btn-title">${esc(topic)}</span>
+            <span class="syllabus-btn-meta">${BANK[topic].length} questions · 1-click practice</span>
+          </button>
+        `).join('')}
       </div>
     </section>
 
@@ -932,7 +1073,11 @@ function renderLanding(main) {
     </div>
   `;
 
+  document.getElementById('landing-practice-btn').addEventListener('click', () => openSoloPractice(null));
   document.getElementById('try-demo-btn').addEventListener('click', enterDemoMode);
+  main.querySelectorAll('[data-quick-syllabus]').forEach((btn) => {
+    btn.addEventListener('click', () => openSoloPractice(btn.dataset.quickSyllabus));
+  });
   document.getElementById('create-form').addEventListener('submit', (event) => {
     event.preventDefault();
     createCommunity();
@@ -1597,7 +1742,7 @@ function renderPractice(page) {
       <p class="muted">Drill any built-in or syllabus topic with instant feedback. Scores do not affect your daily quiz or leaderboard.</p>
       <label for="practice-topic-sel">Choose a topic</label>
       <select id="practice-topic-sel">
-        ${options.map((t) => `<option value="${esc(t)}" ${t === practiceSelectedTopic ? 'selected' : ''}>${esc(t)} (${BANK[t].length} questions)</option>`).join('')}
+        ${renderTopicOptgroups({ selectedTopic: practiceSelectedTopic, includeCounts: true })}
       </select>
       <button type="button" class="btn btn-primary mt" id="start-practice-btn">Start 5-question practice</button>
     </section>
@@ -1723,15 +1868,24 @@ function renderVotes(page) {
   const vk = todayKey();
   const recs = (c.topics || []).filter((t) => t.date === vk);
   const totalVotes = recs.reduce((acc, t) => acc + t.votes, 0);
+  const { syllabus, general } = orderedTopicsSplit(builtInTopics);
+  const orderedSuggestions = [...syllabus, ...general];
 
   page.innerHTML = `
     <section class="card mb">
       <h2>Recommend tomorrow's topic</h2>
       <p class="muted">Suggest a subject and vote on ideas. The host locks the final pick for tomorrow.</p>
       <form class="row mt" id="recommend-form">
-        <input id="newtopic" type="text" maxlength="60" placeholder="Suggest a topic (e.g. Deep Learning)" style="flex:1;min-width:200px">
+        <input id="newtopic" type="text" list="topic-suggestions" maxlength="60" placeholder="Suggest a topic (e.g. Deep Learning)" style="flex:1;min-width:200px">
+        <datalist id="topic-suggestions">
+          ${orderedSuggestions.map((t) => `<option value="${esc(t)}"></option>`).join('')}
+        </datalist>
         <button type="submit" class="btn btn-primary">Recommend</button>
       </form>
+      <div class="quick-pick-row" role="group" aria-label="Syllabus quick picks">
+        <span class="quick-pick-label">Quick pick:</span>
+        ${SYLLABUS_TOPICS.map((t) => `<button type="button" class="btn btn-quiet btn-small" data-quick-topic="${esc(t)}">${esc(t)}</button>`).join('')}
+      </div>
     </section>
 
     <section class="card">
@@ -1766,6 +1920,15 @@ function renderVotes(page) {
   document.getElementById('recommend-form').addEventListener('submit', (event) => {
     event.preventDefault();
     recommendTopic();
+  });
+  page.querySelectorAll('[data-quick-topic]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = document.getElementById('newtopic');
+      if (input) {
+        input.value = btn.dataset.quickTopic;
+        input.focus();
+      }
+    });
   });
   page.querySelectorAll('[data-vote]').forEach((btn) => {
     btn.addEventListener('click', () => voteTopic(Number(btn.dataset.vote)));
@@ -2514,8 +2677,7 @@ async function deleteNote(noteId) {
 
 function renderAdmin(page) {
   if (!isHost()) return nav('home');
-  const allTopics = [...new Set([
-    ...builtInTopics,
+  const customTopics = [...new Set([
     ...(S.community.customTopics || []),
     ...(S.community.customQuizzes || []).map((q) => q.topic),
   ])];
@@ -2528,10 +2690,7 @@ function renderAdmin(page) {
       <p class="muted">Select a built-in syllabus topic or a custom quiz topic you created.</p>
       <label for="topicSel">Active topic</label>
       <select id="topicSel">
-        ${allTopics.map((t) => {
-          const isBuiltIn = builtInTopics.includes(t);
-          return `<option value="${esc(t)}" ${S.community.todayTopic === t ? 'selected' : ''}>${esc(t)} (${isBuiltIn ? 'built-in' : 'custom'})</option>`;
-        }).join('')}
+        ${renderTopicOptgroups({ selectedTopic: S.community.todayTopic || '', customTopics })}
       </select>
       <button type="button" class="btn btn-primary mt" id="set-topic-btn">Set as today's topic</button>
     </section>
@@ -2968,7 +3127,9 @@ setInterval(runPollCycle, POLL_INTERVAL_MS);
 
 initTheme();
 registerServiceWorker();
-render();
+if (!applyPracticeUrlParam()) {
+  render();
+}
 checkHashRestore();
 window.addEventListener('hashchange', () => {
   checkHashRestore();

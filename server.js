@@ -269,9 +269,17 @@ function requireHostOrAuthor(community, member, authorId) {
   }
 }
 
+function resolveBuiltInTopicKey(topic) {
+  if (typeof topic !== 'string' || !topic.trim()) return null;
+  if (Object.hasOwn(BANK, topic)) return topic;
+  const target = topic.trim().toLowerCase();
+  return BUILT_IN_TOPICS.find((key) => key.toLowerCase() === target) || null;
+}
+
 function getQuizBank(community, topic, today = Store.todayKey(community.timezone)) {
   if (!topic) return null;
-  if (BANK[topic]) return BANK[topic];
+  const builtInKey = resolveBuiltInTopicKey(topic);
+  if (builtInKey) return BANK[builtInKey];
   const target = topic.toLowerCase();
   const quizzes = community.customQuizzes || [];
   const exactToday = quizzes.find((quiz) => quiz.topic.toLowerCase() === target && quiz.date === today);
@@ -827,7 +835,7 @@ function createServer() {
         }
         const questions = deterministicQuestions(bank, community.code, community.todayTopic, today);
         return sendJson(res, 200, {
-          topic: community.todayTopic,
+          topic: resolveBuiltInTopicKey(community.todayTopic) || community.todayTopic,
           questions: questions.map(({ ans, explanation, ...question }) => question),
         });
       }
@@ -842,9 +850,10 @@ function createServer() {
           today
         );
         const { review, ...result } = scoreAnswers(questions, body.answers);
+        const canonicalTopic = resolveBuiltInTopicKey(community.todayTopic) || community.todayTopic;
         const inserted = await Store.upsertScore(code, member.id, today, result.score, result.total, {
           onlyIfAbsent: true,
-          reviewData: { topic: community.todayTopic, correct: result.correct, review },
+          reviewData: { topic: canonicalTopic, correct: result.correct, review },
         });
         if (!inserted) throw httpError('Already played today', 409);
         roomCache.delete(code);
