@@ -45,12 +45,15 @@ async function main() {
   const server = await startServer(0, '127.0.0.1');
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    // 1. Static asset serving & security headers
+    // 1. Static asset serving, PWA assets & security headers
     for (const [assetPath, typeRegex] of [
       ['/', /text\/html/],
       ['/styles.css', /text\/css/],
       ['/app.js', /application\/javascript/],
       ['/bank.js', /application\/javascript/],
+      ['/manifest.json', /application\/manifest\+json/],
+      ['/sw.js', /application\/javascript/],
+      ['/icon.svg', /image\/svg\+xml/],
     ]) {
       const asset = await request(base, assetPath);
       assert.equal(asset.response.status, 200, `${assetPath} should return 200`);
@@ -60,6 +63,12 @@ async function main() {
       assert.equal(asset.response.headers.get('referrer-policy'), 'no-referrer');
       assert.ok(asset.response.headers.get('etag'));
     }
+
+    // DB-free keep-alive ping
+    const ping = await request(base, '/api/ping');
+    assert.equal(ping.response.status, 200);
+    assert.equal(ping.body.ok, true);
+    assert.ok(Number.isFinite(ping.body.ts));
 
     // ETag 304 support
     const cssFirst = await request(base, '/styles.css');
@@ -113,16 +122,32 @@ async function main() {
     const stateOk = await request(base, `${roomUrl}/state`, bearer(hostToken));
     assert.equal(stateOk.response.status, 200);
     assert.equal(stateOk.body.unchanged, false);
+    assert.equal(stateOk.body.memberId, hostId);
     assert.equal(stateOk.body.community.code, code);
+    assert.equal(stateOk.body.community.timezone, 'Asia/Kolkata');
+
+    // Timezone update validation
+    const badTz = await request(base, '/api/timezone', post({ code, timezone: 'Mars/Olympus' }, hostToken));
+    assert.equal(badTz.response.status, 400);
+    const nonHostTz = await request(base, '/api/timezone', post({ code, timezone: 'UTC' }, playerToken));
+    assert.equal(nonHostTz.response.status, 403);
+    const okTz = await request(base, '/api/timezone', post({ code, timezone: 'UTC' }, hostToken));
+    assert.equal(okTz.response.status, 200);
+    assert.equal(okTz.body.timezone, 'UTC');
+    assert.equal(okTz.body.community.timezone, 'UTC');
+    // Restore Asia/Kolkata default for remaining assertions
+    await request(base, '/api/timezone', post({ code, timezone: 'Asia/Kolkata' }, hostToken));
 
     // Lightweight change check (?since=<updatedAt>)
+    const latestState = await request(base, `${roomUrl}/state`, bearer(hostToken));
     const stateUnchanged = await request(
       base,
-      `${roomUrl}/state?since=${encodeURIComponent(stateOk.body.updatedAt)}`,
+      `${roomUrl}/state?since=${encodeURIComponent(latestState.body.updatedAt)}`,
       bearer(hostToken)
     );
     assert.equal(stateUnchanged.response.status, 200);
     assert.equal(stateUnchanged.body.unchanged, true);
+    assert.equal(stateUnchanged.body.memberId, hostId);
     assert.equal(stateUnchanged.body.community, undefined);
 
     // 6. Set a new syllabus topic & verify recommend/vote flow
@@ -146,7 +171,7 @@ async function main() {
     assert.equal(quiz.body.questions.length, 5);
     assert.ok(quiz.body.questions.every((question) => !Object.hasOwn(question, 'ans')));
 
-    const expectedQuestions = deterministicQuestions(BANK['Deep Learning'], code, 'Deep Learning', Store.todayKey());
+    const expectedQuestions = deterministicQuestions(BANK['Deep Learning'], code, 'Deep Learning', Store.todayKey('Asia/Kolkata'));
     const answers = expectedQuestions.map((question, idx) => ({
       index: idx === 0 ? (question.ans + 1) % 4 : question.ans, // get Q1 wrong, Q2-Q5 right
       secsLeft: 100, // should be clamped to 30
@@ -227,6 +252,28 @@ async function main() {
     const fileByBearer = await request(base, `${roomUrl}/notes/${uploaded.body.noteId}/file`, bearer(hostToken));
     assert.equal(fileByBearer.response.status, 200);
     assert.equal(fileByBearer.body.toString(), 'QuizHive attachment content');
+
+    // 9b. Notes-to-Quiz generator auth & missing GEMINI_API_KEY handling
+    const prevGeminiKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    try {
+      const nonHostGen = await request(
+        base,
+        '/api/note/generate-quiz',
+        post({ code, noteId: uploaded.body.noteId }, playerToken)
+      );
+      assert.equal(nonHostGen.response.status, 403);
+
+      const missingKeyGen = await request(
+        base,
+        '/api/note/generate-quiz',
+        post({ code, noteId: uploaded.body.noteId }, hostToken)
+      );
+      assert.equal(missingKeyGen.response.status, 503);
+      assert.match(missingKeyGen.body.error, /GEMINI_API_KEY/i);
+    } finally {
+      if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+    }
 
     // Third member cannot delete Player's note
     const third = await request(base, '/api/join', post({ code, userName: 'Guest' }));

@@ -2,14 +2,32 @@
 'use strict';
 
 const LS = 'quizhive_v1';
+const DEMO_SS = 'quizhive_demo_v1';
+const MISTAKES_LS = 'quizhive_mistakes_v1';
 const THEME_KEY = 'quizhive_theme';
+const DEFAULT_TIMEZONE = 'Asia/Kolkata';
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 const ALLOWED_EXTS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.txt', '.md']);
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+const COMMON_TIMEZONES = [
+  'Asia/Kolkata',
+  'UTC',
+  'Asia/Singapore',
+  'Asia/Dubai',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'Australia/Sydney',
+];
 const TITLES = {
   home: 'Home',
   quiz: 'Daily quiz',
+  practice: 'Practice',
   votes: 'Topic voting',
   board: 'Leaderboard',
   notes: 'Notes',
@@ -18,25 +36,265 @@ const TITLES = {
 
 const BANK = window.QUIZHIVE_BANK || {};
 let builtInTopics = Object.keys(BANK);
-let S = loadState();
+let isDemoMode = false;
+let S = initInitialState();
 let view = 'home';
 let QZ = null;
+let PR = null;
+let practiceSelectedTopic = builtInTopics[0] || 'Mathematics';
 let customDraft = createEmptyDraft();
 let builderError = '';
 let builderDirty = false;
 let pollInFlight = false;
+let showTransferPanel = false;
 
 const sameOriginUrl = location.protocol === 'http:' || location.protocol === 'https:'
   ? location.origin
   : '';
 
-/* ================= THEME ================= */
+/* ================= INITIAL STATE & DEMO MODE ================= */
 
-function getSystemTheme() {
-  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-    ? 'dark'
-    : 'light';
+function initInitialState() {
+  const demo = loadDemoState();
+  if (demo && demo.community) {
+    isDemoMode = true;
+    return demo;
+  }
+  return loadRealState();
 }
+
+function loadRealState() {
+  try {
+    return JSON.parse(localStorage.getItem(LS)) || null;
+  } catch {
+    return null;
+  }
+}
+
+function loadDemoState() {
+  try {
+    return JSON.parse(sessionStorage.getItem(DEMO_SS)) || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveState() {
+  try {
+    if (isDemoMode) {
+      sessionStorage.setItem(DEMO_SS, JSON.stringify(S));
+    } else if (S) {
+      localStorage.setItem(LS, JSON.stringify(S));
+    }
+  } catch {}
+}
+
+function clearCurrentSession() {
+  if (isDemoMode) {
+    try { sessionStorage.removeItem(DEMO_SS); } catch {}
+    isDemoMode = false;
+    S = loadRealState();
+  } else {
+    try { localStorage.removeItem(LS); } catch {}
+    S = null;
+  }
+  QZ = null;
+  PR = null;
+  showTransferPanel = false;
+}
+
+function createDemoState() {
+  const tz = DEFAULT_TIMEZONE;
+  const today = todayKey(tz);
+  const weekDays = weekDates(tz);
+  const pastDays = weekDays.filter((d) => d < today);
+  const d1 = pastDays[pastDays.length - 1] || shiftDateKey(today, -1);
+  const d2 = pastDays[pastDays.length - 2] || shiftDateKey(today, -2);
+  const d3 = pastDays[pastDays.length - 3] || shiftDateKey(today, -3);
+  const now = Date.now();
+  return {
+    userId: 'demo-aarav',
+    demo: true,
+    community: {
+      code: 'DEMO26',
+      name: 'BSc AI Sem VI Study Group',
+      hostId: 'demo-aarav',
+      timezone: tz,
+      todayTopic: 'Deep Learning',
+      tomorrowTopic: 'Generative AI',
+      rolloverDate: today,
+      topics: [
+        { name: 'Generative AI', date: today, votes: 4, createdBy: 'demo-meera' },
+        { name: 'AI Security & Adversarial ML', date: today, votes: 3, createdBy: 'demo-rohan' },
+        { name: 'Smart Device Integration', date: today, votes: 2, createdBy: 'demo-diya' },
+      ],
+      votes: {
+        [today]: {
+          votedBy: ['demo-aarav', 'demo-meera', 'demo-rohan', 'demo-diya', 'demo-kabir'],
+          perTopic: {
+            'Generative AI': ['demo-meera', 'demo-aarav', 'demo-diya', 'demo-kabir'],
+            'AI Security & Adversarial ML': ['demo-rohan', 'demo-meera', 'demo-kabir'],
+            'Smart Device Integration': ['demo-diya', 'demo-rohan'],
+          },
+        },
+      },
+      notes: [
+        {
+          id: 'demo-note-1',
+          title: 'CNN vs Transformer quick comparison',
+          body: 'CNNs extract local spatial patterns using shared kernels and pooling. Transformers use self-attention so every token attends across the full sequence.',
+          author: 'Meera',
+          authorId: 'demo-meera',
+          fileName: null,
+          hasFile: false,
+          ts: now - 3600_000 * 6,
+        },
+        {
+          id: 'demo-note-2',
+          title: 'Regularization checklist for finals',
+          body: 'Dropout randomly zeroes activations during training. Batch normalization stabilizes layer input distributions. Combine with Adam for smooth adaptive updates.',
+          author: 'Aarav',
+          authorId: 'demo-aarav',
+          fileName: null,
+          hasFile: false,
+          ts: now - 3600_000 * 2,
+        },
+      ],
+      customQuizzes: [],
+      weeklySnapshots: [],
+      members: [
+        {
+          id: 'demo-aarav',
+          name: 'Aarav',
+          role: 'host',
+          results: {
+            [d3]: { score: 148, total: 200, correct: 4 },
+            [d2]: { score: 162, total: 200, correct: 4 },
+            [d1]: { score: 174, total: 200, correct: 5 },
+          },
+          joinedAt: now - 86400_000 * 14,
+        },
+        {
+          id: 'demo-meera',
+          name: 'Meera',
+          role: 'member',
+          results: {
+            [d3]: { score: 155, total: 200, correct: 4 },
+            [d2]: { score: 170, total: 200, correct: 5 },
+            [d1]: { score: 142, total: 200, correct: 4 },
+            [today]: { score: 166, total: 200, correct: 4 },
+          },
+          joinedAt: now - 86400_000 * 12,
+        },
+        {
+          id: 'demo-rohan',
+          name: 'Rohan',
+          role: 'member',
+          results: {
+            [d3]: { score: 120, total: 200, correct: 3 },
+            [d2]: { score: 158, total: 200, correct: 4 },
+            [d1]: { score: 168, total: 200, correct: 4 },
+          },
+          joinedAt: now - 86400_000 * 11,
+        },
+        {
+          id: 'demo-diya',
+          name: 'Diya',
+          role: 'member',
+          results: {
+            [d2]: { score: 139, total: 200, correct: 4 },
+            [d1]: { score: 151, total: 200, correct: 4 },
+            [today]: { score: 144, total: 200, correct: 4 },
+          },
+          joinedAt: now - 86400_000 * 9,
+        },
+        {
+          id: 'demo-kabir',
+          name: 'Kabir',
+          role: 'member',
+          results: {
+            [d1]: { score: 126, total: 200, correct: 3 },
+          },
+          joinedAt: now - 86400_000 * 7,
+        },
+      ],
+      created: now - 86400_000 * 14,
+      updatedAt: now,
+    },
+  };
+}
+
+function enterDemoMode() {
+  isDemoMode = true;
+  S = createDemoState();
+  QZ = null;
+  PR = null;
+  showTransferPanel = false;
+  view = 'home';
+  saveState();
+  render();
+  toast('Interactive demo loaded');
+}
+
+function exitDemoMode() {
+  try { sessionStorage.removeItem(DEMO_SS); } catch {}
+  isDemoMode = false;
+  S = loadRealState();
+  QZ = null;
+  PR = null;
+  showTransferPanel = false;
+  view = 'home';
+  render();
+  toast('Exited demo mode');
+}
+
+/* ================= MISTAKE BANK ================= */
+
+function loadMistakes() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(MISTAKES_LS) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveMistakes(map) {
+  try {
+    localStorage.setItem(MISTAKES_LS, JSON.stringify(map));
+  } catch {}
+}
+
+function recordMistake(item, topic) {
+  if (!item || !item.q || !Array.isArray(item.opts) || item.opts.length !== 4) return;
+  const ans = Number.isInteger(item.correctIndex) ? item.correctIndex : item.ans;
+  if (!Number.isInteger(ans) || ans < 0 || ans > 3) return;
+  const key = item.q.trim().toLowerCase();
+  const map = loadMistakes();
+  map[key] = {
+    q: item.q,
+    opts: item.opts,
+    ans,
+    topic: topic || 'General',
+    missedAt: Date.now(),
+  };
+  saveMistakes(map);
+}
+
+function removeMistakeByQuestion(qText) {
+  const key = String(qText || '').trim().toLowerCase();
+  const map = loadMistakes();
+  if (!Object.hasOwn(map, key)) return false;
+  delete map[key];
+  saveMistakes(map);
+  return true;
+}
+
+function mistakesList() {
+  return Object.values(loadMistakes()).sort((a, b) => (b.missedAt || 0) - (a.missedAt || 0));
+}
+
+/* ================= THEME ================= */
 
 function currentTheme() {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
@@ -88,21 +346,67 @@ function initTheme() {
   }
 }
 
-/* ================= STORAGE & UTILITIES ================= */
+/* ================= TIMEZONE & DATE HELPERS ================= */
 
-function loadState() {
+function roomTimezone() {
+  return (S && S.community && S.community.timezone) || DEFAULT_TIMEZONE;
+}
+
+function todayKey(timeZone = roomTimezone(), dateInput = new Date()) {
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
   try {
-    return JSON.parse(localStorage.getItem(LS)) || null;
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const year = parts.find((p) => p.type === 'year').value;
+    const month = parts.find((p) => p.type === 'month').value;
+    const day = parts.find((p) => p.type === 'day').value;
+    return `${year}-${month}-${day}`;
   } catch {
-    return null;
+    return date.toISOString().slice(0, 10);
   }
 }
 
-function saveState() {
-  try {
-    localStorage.setItem(LS, JSON.stringify(S));
-  } catch {}
+function shiftDateKey(dateStr, deltaDays) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const shifted = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
 }
+
+function weekKey(dateInput = new Date(), timeZone = roomTimezone()) {
+  const key = typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)
+    ? dateInput
+    : todayKey(timeZone, dateInput);
+  const [y, m, d] = key.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  const dayNum = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const wk = Math.ceil((((date.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  return `${date.getUTCFullYear()}-W${String(wk).padStart(2, '0')}`;
+}
+
+function weekDates(timeZone = roomTimezone()) {
+  const today = todayKey(timeZone);
+  const [y, m, d] = today.split('-').map(Number);
+  const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const offsetToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  const monday = shiftDateKey(today, offsetToMon);
+  return Array.from({ length: 7 }, (_, i) => shiftDateKey(monday, i));
+}
+
+function isSaturday(timeZone = roomTimezone()) {
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(new Date()) === 'Sat';
+  } catch {
+    return new Date().getUTCDay() === 6;
+  }
+}
+
+/* ================= GENERAL UTILITIES ================= */
 
 function toast(message, duration = 2600) {
   const el = document.getElementById('toast');
@@ -143,48 +447,16 @@ function hash(value) {
   return h >>> 0;
 }
 
-function todayKey() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function weekKey(d = new Date()) {
-  const utc = d instanceof Date ? d : new Date(d);
-  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
-  const dayNum = (Date.UTC(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate()) - yearStart.getTime()) / 86400000;
-  const wk = Math.ceil((dayNum + yearStart.getUTCDay() + 1) / 7);
-  return `${utc.getUTCFullYear()}-W${String(wk).padStart(2, '0')}`;
-}
-
-function weekDates() {
-  const out = [];
-  const d = new Date();
-  const day = d.getUTCDay();
-  const mon = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - (day === 0 ? 6 : day - 1)));
-  for (let i = 0; i < 7; i++) {
-    const x = new Date(mon);
-    x.setUTCDate(mon.getUTCDate() + i);
-    out.push(x.toISOString().slice(0, 10));
-  }
-  return out;
-}
-
-function isSaturday() {
-  return new Date().getUTCDay() === 6;
-}
-
-function seedStr() {
-  return `${S.community.code}|${S.community.todayTopic}|${todayKey()}`;
-}
-
 function getQuestions(topic, n = 5) {
+  const today = todayKey();
   const custom = (S.community.customQuizzes || []).find(
-    (q) => q.topic.toLowerCase() === topic.toLowerCase() && q.date === todayKey()
+    (q) => q.topic.toLowerCase() === topic.toLowerCase() && q.date === today
   );
   const bank = BANK[topic] || (custom && custom.questions.map((q) => [q.q, q.opts, q.ans]));
   if (!bank || bank.length < n) {
     throw new Error('No questions are available for this topic yet. Ask the host to add custom questions.');
   }
-  const r = rnd(hash(seedStr()));
+  const r = rnd(hash(`${S.community.code}|${topic}|${today}`));
   const idx = [...bank.keys()];
   for (let i = idx.length - 1; i > 0; i--) {
     const j = Math.floor(r() * (i + 1));
@@ -194,7 +466,7 @@ function getQuestions(topic, n = 5) {
 }
 
 function members() {
-  return S.community.members || [];
+  return (S && S.community && S.community.members) || [];
 }
 
 function me() {
@@ -212,24 +484,23 @@ function todayResult() {
 }
 
 function weeklyScore(member) {
-  const wk = weekKey();
+  const tz = roomTimezone();
+  const wk = weekKey(new Date(), tz);
   let total = 0;
   for (const [date, res] of Object.entries(member.results || {})) {
-    if (weekKey(new Date(date)) === wk) total += res.score || 0;
+    if (weekKey(date, tz) === wk) total += res.score || 0;
   }
   return total;
 }
 
 function calcStreak(user) {
   if (!user || !user.results) return 0;
+  const today = todayKey();
   let streak = 0;
-  const cursor = new Date();
-  if (!user.results[cursor.toISOString().slice(0, 10)]) {
-    cursor.setUTCDate(cursor.getUTCDate() - 1);
-  }
-  while (user.results[cursor.toISOString().slice(0, 10)]) {
+  let cursor = user.results[today] ? today : shiftDateKey(today, -1);
+  while (user.results[cursor]) {
     streak++;
-    cursor.setUTCDate(cursor.getUTCDate() - 1);
+    cursor = shiftDateKey(cursor, -1);
   }
   return streak;
 }
@@ -237,7 +508,7 @@ function calcStreak(user) {
 function rollOfflineTopic() {
   if (!S || !S.community || S.serverUrl) return;
   const c = S.community;
-  const today = todayKey();
+  const today = todayKey(c.timezone || DEFAULT_TIMEZONE);
   if (c.rolloverDate && c.rolloverDate !== today) {
     c.todayTopic = c.tomorrowTopic || c.todayTopic || null;
     c.tomorrowTopic = null;
@@ -251,7 +522,12 @@ function rollOfflineTopic() {
 
 function inviteUrl(code) {
   if (sameOriginUrl) return `${sameOriginUrl}/?join=${encodeURIComponent(code)}`;
-  return `${location.href.split('?')[0]}?join=${encodeURIComponent(code)}`;
+  return `${location.href.split('?')[0].split('#')[0]}?join=${encodeURIComponent(code)}`;
+}
+
+function restoreUrl() {
+  const base = sameOriginUrl ? `${sameOriginUrl}/` : location.href.split('?')[0].split('#')[0];
+  return `${base}#restore=${encodeURIComponent(S.community.code)}:${encodeURIComponent(S.token)}`;
 }
 
 async function copyText(text, label) {
@@ -271,7 +547,7 @@ async function copyText(text, label) {
     }
     toast(`${label} copied`);
   } catch {
-    toast(`Could not copy ${label.toLowerCase()}. Copy manually: ${text}`);
+    toast(`Could not copy ${label.toLowerCase()}. Copy manually.`);
   }
 }
 
@@ -284,6 +560,10 @@ function createEmptyDraft() {
 
 function avatarClass(index) {
   return `av-${index % 4}`;
+}
+
+function isOnlineRoom() {
+  return !!(S && S.serverUrl && !isDemoMode);
 }
 
 /* ================= NETWORK HELPERS ================= */
@@ -316,9 +596,7 @@ async function fetchWithWake(url, options = {}) {
 }
 
 async function apiGet(path) {
-  const response = await fetchWithWake(S.serverUrl + path, {
-    headers: authHeaders(),
-  });
+  const response = await fetchWithWake(S.serverUrl + path, { headers: authHeaders() });
   const data = await response.json();
   if (response.status === 401) {
     handleSessionExpired();
@@ -344,16 +622,14 @@ async function apiPost(path, body = {}) {
 }
 
 function handleSessionExpired() {
-  if (!S) return;
-  localStorage.removeItem(LS);
-  S = null;
-  QZ = null;
+  if (!S || isDemoMode) return;
+  clearCurrentSession();
   view = 'home';
   render();
   toast('Your session ended. Rejoin the community to continue.');
 }
 
-async function syncTopicsFromServer(baseUrl = (S && S.serverUrl) || sameOriginUrl) {
+async function syncTopicsFromServer(baseUrl = (isOnlineRoom() && S.serverUrl) || sameOriginUrl) {
   if (!baseUrl) return;
   try {
     const response = await fetch(`${baseUrl}/api/topics`);
@@ -366,18 +642,19 @@ async function syncTopicsFromServer(baseUrl = (S && S.serverUrl) || sameOriginUr
 }
 
 async function pullState(options = {}) {
-  if (!S || !S.serverUrl || !S.community) return false;
+  if (!isOnlineRoom() || !S.community) return false;
   const since = options.force ? '' : `?since=${encodeURIComponent(S.community.updatedAt || 0)}`;
   const data = await apiGet(`/api/communities/${encodeURIComponent(S.community.code)}/state${since}`);
   if (data.unchanged) return false;
   const changed = !S.community || S.community.updatedAt !== data.community.updatedAt;
+  if (data.memberId) S.userId = data.memberId;
   S.community = data.community;
   saveState();
   return changed;
 }
 
 async function loadReport() {
-  if (!S || !S.serverUrl) return;
+  if (!isOnlineRoom()) return;
   try {
     const data = await apiGet(`/api/communities/${encodeURIComponent(S.community.code)}/report`);
     S.report = data;
@@ -386,6 +663,65 @@ async function loadReport() {
   } catch (error) {
     toast(error.message);
   }
+}
+
+/* ================= CROSS-DEVICE HASH RECOVERY ================= */
+
+async function checkHashRestore() {
+  const rawHash = location.hash || '';
+  const match = rawHash.match(/^#restore=([^:&]+):([^&]+)$/);
+  if (!match) return false;
+
+  // Strip the sensitive token from the address bar immediately.
+  history.replaceState(null, '', location.pathname + location.search);
+
+  const code = decodeURIComponent(match[1]).trim().toUpperCase();
+  const token = decodeURIComponent(match[2]).trim();
+  if (!code || !token || !sameOriginUrl) {
+    toast('Invalid recovery link.');
+    return false;
+  }
+
+  const existingReal = loadRealState();
+  if (existingReal && existingReal.community && (existingReal.community.code !== code || existingReal.token !== token)) {
+    const ok = confirm(`Replace your current session (${existingReal.community.name}) with room ${code}?`);
+    if (!ok) return false;
+  }
+
+  try {
+    const response = await fetchWithWake(`${sameOriginUrl}/api/communities/${encodeURIComponent(code)}/state`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await response.json();
+    if (!response.ok || !data.community || !data.memberId) {
+      throw new Error(data.error || 'Could not restore session from link.');
+    }
+    try { sessionStorage.removeItem(DEMO_SS); } catch {}
+    isDemoMode = false;
+    S = {
+      userId: data.memberId,
+      token,
+      serverUrl: sameOriginUrl,
+      community: data.community,
+    };
+    saveState();
+    view = 'home';
+    render();
+    toast(`Restored session for ${data.community.name}`);
+    return true;
+  } catch (error) {
+    toast(error.message);
+    return false;
+  }
+}
+
+/* ================= SERVICE WORKER ================= */
+
+function registerServiceWorker() {
+  if (!sameOriginUrl || !('serviceWorker' in navigator)) return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
 }
 
 /* ================= ROUTER ================= */
@@ -397,12 +733,32 @@ function nav(target) {
   }
   view = target;
   render();
-  if (target === 'board' && S && S.serverUrl) loadReport();
+  if (target === 'board' && isOnlineRoom()) loadReport();
+}
+
+function renderDemoBanner() {
+  const slot = document.getElementById('demo-banner-slot');
+  if (!slot) return;
+  if (!isDemoMode) {
+    slot.innerHTML = '';
+    return;
+  }
+  slot.innerHTML = `
+    <div class="demo-banner" role="region" aria-label="Demo mode notice">
+      <div class="demo-banner-inner">
+        <span>Interactive demo mode. Changes stay local in this tab.</span>
+        <button type="button" class="btn btn-quiet btn-small" id="exit-demo-btn">Exit demo</button>
+      </div>
+    </div>
+  `;
+  document.getElementById('exit-demo-btn').addEventListener('click', exitDemoMode);
 }
 
 function render(preserveScroll = false) {
   const prevScroll = preserveScroll ? window.scrollY : null;
   rollOfflineTopic();
+  renderDemoBanner();
+
   const main = document.getElementById('main');
   const sub = document.getElementById('brand-sub');
   if (!main) return;
@@ -415,7 +771,7 @@ function render(preserveScroll = false) {
 
   if (sub) sub.textContent = `${S.community.name} (${S.community.code})`;
 
-  const tabs = ['home', 'quiz', 'votes', 'board', 'notes'];
+  const tabs = ['home', 'quiz', 'practice', 'votes', 'board', 'notes'];
   if (isHost()) tabs.push('admin');
   if (view === 'admin' && !isHost()) view = 'home';
 
@@ -441,6 +797,7 @@ function render(preserveScroll = false) {
   const renderers = {
     home: renderHome,
     quiz: renderQuiz,
+    practice: renderPractice,
     votes: renderVotes,
     board: renderBoard,
     notes: renderNotes,
@@ -458,8 +815,7 @@ function render(preserveScroll = false) {
 function getInviteCodeFromUrl() {
   try {
     const raw = new URLSearchParams(location.search).get('join') || '';
-    const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-    return cleaned;
+    return raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   } catch {
     return '';
   }
@@ -470,8 +826,11 @@ function renderLanding(main) {
   main.innerHTML = `
     <section class="hero">
       <h1>Learn together with daily quizzes.</h1>
-      <p>Create a study room, play the same five questions every day, share notes, and track weekly progress.</p>
+      <p>Create a study room, play the same five questions every day, practice missed questions, share notes, and track weekly standings.</p>
       ${inviteCode ? `<div class="hero-note">Invite code <span class="mono">${esc(inviteCode)}</span> is ready below. Enter your name to join.</div>` : ''}
+      <div class="hero-actions">
+        <button type="button" class="btn btn-quiet" id="try-demo-btn">Try interactive demo</button>
+      </div>
     </section>
 
     <details class="card landing-advanced">
@@ -511,6 +870,7 @@ function renderLanding(main) {
     </div>
   `;
 
+  document.getElementById('try-demo-btn').addEventListener('click', enterDemoMode);
   document.getElementById('create-form').addEventListener('submit', (event) => {
     event.preventDefault();
     createCommunity();
@@ -547,6 +907,7 @@ async function createCommunity() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Server error');
+      isDemoMode = false;
       S = { userId: data.memberId, token: data.token, serverUrl: url, community: data.community };
       saveState();
       await syncTopicsFromServer(url);
@@ -562,16 +923,19 @@ async function createCommunity() {
   const code = Array.from({ length: 6 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
   const uid = 'u' + Date.now();
   const now = Date.now();
+  const tz = DEFAULT_TIMEZONE;
+  isDemoMode = false;
   S = {
     userId: uid,
     community: {
       name,
       code,
       hostId: uid,
+      timezone: tz,
       members: [{ id: uid, name: userName, role: 'host', results: {}, joinedAt: now }],
       todayTopic: null,
       tomorrowTopic: null,
-      rolloverDate: todayKey(),
+      rolloverDate: todayKey(tz),
       topics: [],
       votes: {},
       notes: [],
@@ -603,6 +967,7 @@ async function joinCommunity() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Server error');
+      isDemoMode = false;
       S = { userId: data.memberId, token: data.token, serverUrl: url, community: data.community };
       saveState();
       if (location.search) history.replaceState(null, '', location.pathname);
@@ -624,6 +989,7 @@ async function joinCommunity() {
   comm.updatedAt = Date.now();
   all[code] = comm;
   localStorage.setItem(`${LS}_net`, JSON.stringify(all));
+  isDemoMode = false;
   S = { userId: uid, community: comm };
   saveState();
   view = 'home';
@@ -632,7 +998,7 @@ async function joinCommunity() {
 }
 
 function persistOfflineRegistry() {
-  if (!S || !S.community || S.serverUrl) return;
+  if (!S || !S.community || S.serverUrl || isDemoMode) return;
   try {
     const all = JSON.parse(localStorage.getItem(`${LS}_net`) || '{}');
     all[S.community.code] = S.community;
@@ -646,23 +1012,36 @@ function renderHome(page) {
   const c = S.community;
   const user = me();
   const result = todayResult();
-  const doneCount = members().filter((m) => m.results && m.results[todayKey()]).length;
+  const today = todayKey();
+  const doneCount = members().filter((m) => m.results && m.results[today]).length;
   const streak = calcStreak(user);
+  const mistakeTotal = mistakesList().length;
 
   page.innerHTML = `
     <section class="card mb">
       <div class="row-between">
         <div>
           <h2>${esc(c.name)}</h2>
-          <p class="muted small-text">${S.serverUrl ? 'Online room' : 'Browser-only offline room'} · ${members().length} ${members().length === 1 ? 'member' : 'members'}</p>
+          <p class="muted small-text">${isDemoMode ? 'Interactive demo' : (isOnlineRoom() ? 'Online room' : 'Browser-only offline room')} · ${members().length} ${members().length === 1 ? 'member' : 'members'} · ${esc(roomTimezone())}</p>
           <div class="room-code-bar">
             <span class="code-badge" aria-label="Room code ${esc(c.code)}">${esc(c.code)}</span>
             <button type="button" class="btn btn-quiet btn-small" id="copy-code-btn">Copy code</button>
             <button type="button" class="btn btn-quiet btn-small" id="copy-link-btn">Copy invite link</button>
+            ${isOnlineRoom() ? '<button type="button" class="btn btn-small" id="transfer-toggle-btn">Transfer to another device</button>' : ''}
           </div>
         </div>
-        <button type="button" class="btn btn-small" id="leave-btn">Leave</button>
+        ${isDemoMode ? '' : '<button type="button" class="btn btn-small" id="leave-btn">Leave</button>'}
       </div>
+      ${isOnlineRoom() && showTransferPanel ? `
+        <div class="restore-box" role="note">
+          <strong>Private device recovery link</strong>
+          <p>Anyone with this link can act as ${esc(user ? user.name : 'this member')} in ${esc(c.name)}. The token stays in the URL fragment (<span class="inline-code">#restore=...</span>) so it is not sent to server logs.</p>
+          <div class="row mt-sm">
+            <button type="button" class="btn btn-small btn-primary" id="copy-restore-btn">Copy recovery link</button>
+            <button type="button" class="btn btn-small" id="hide-restore-btn">Hide</button>
+          </div>
+        </div>
+      ` : ''}
     </section>
 
     <div class="grid-2">
@@ -689,8 +1068,11 @@ function renderHome(page) {
         <h2>Your week</h2>
         <p class="stat-value">${weeklyScore(user)} <span class="muted" style="font-size:15px;font-weight:500">pts</span></p>
         <p class="muted mt-sm">Current streak: ${streak} ${streak === 1 ? 'day' : 'days'}</p>
-        <p class="muted mt-sm">Weekly standings wrap up every Saturday.</p>
-        <button type="button" class="btn btn-small mt" id="open-board-btn">${isSaturday() ? 'View Saturday report' : 'Open leaderboard'}</button>
+        <p class="muted mt-sm">Mistake bank: ${mistakeTotal} saved ${mistakeTotal === 1 ? 'question' : 'questions'}</p>
+        <div class="row mt">
+          <button type="button" class="btn btn-small" id="open-board-btn">${isSaturday() ? 'View Saturday report' : 'Open leaderboard'}</button>
+          <button type="button" class="btn btn-quiet btn-small" id="open-practice-btn">Practice mode</button>
+        </div>
       </section>
     </div>
 
@@ -699,16 +1081,35 @@ function renderHome(page) {
       <ol class="steps-list">
         <li>The host picks today's topic, or locks the top recommendation for tomorrow.</li>
         <li>Everyone answers the same five questions with a 30-second timer per question.</li>
-        <li>Speed bonuses add up on the weekly leaderboard, with past weekly snapshots saved.</li>
-        <li>Share study notes and attachments so the whole group improves together.</li>
+        <li>Missed questions are saved locally in your Practice Mistake Bank for review.</li>
+        <li>Share weekly summaries or PNG result cards from the Leaderboard tab.</li>
       </ol>
     </section>
   `;
 
   document.getElementById('copy-code-btn').addEventListener('click', () => copyText(c.code, 'Code'));
   document.getElementById('copy-link-btn').addEventListener('click', () => copyText(inviteUrl(c.code), 'Invite link'));
-  document.getElementById('leave-btn').addEventListener('click', leaveCommunity);
+  const leaveBtn = document.getElementById('leave-btn');
+  if (leaveBtn) leaveBtn.addEventListener('click', leaveCommunity);
   document.getElementById('open-board-btn').addEventListener('click', () => nav('board'));
+  document.getElementById('open-practice-btn').addEventListener('click', () => nav('practice'));
+
+  const transferBtn = document.getElementById('transfer-toggle-btn');
+  if (transferBtn) {
+    transferBtn.addEventListener('click', () => {
+      showTransferPanel = !showTransferPanel;
+      render(true);
+    });
+  }
+  const copyRestoreBtn = document.getElementById('copy-restore-btn');
+  if (copyRestoreBtn) copyRestoreBtn.addEventListener('click', () => copyText(restoreUrl(), 'Recovery link'));
+  const hideRestoreBtn = document.getElementById('hide-restore-btn');
+  if (hideRestoreBtn) {
+    hideRestoreBtn.addEventListener('click', () => {
+      showTransferPanel = false;
+      render(true);
+    });
+  }
 
   const playBtn = document.getElementById('play-quiz-btn');
   if (playBtn) playBtn.addEventListener('click', () => nav('quiz'));
@@ -718,7 +1119,7 @@ function renderHome(page) {
   if (pickBtn) pickBtn.addEventListener('click', () => nav(isHost() ? 'admin' : 'votes'));
 }
 
-/* ================= QUIZ & REVIEW ================= */
+/* ================= DAILY QUIZ & REVIEW ================= */
 
 function renderQuiz(page) {
   const c = S.community;
@@ -748,16 +1149,20 @@ function renderQuiz(page) {
         <h2>Already played today</h2>
         <p class="stat-value mt-sm">${existing.score}/${existing.total}</p>
         <p class="muted mt-sm">New questions unlock tomorrow and are identical for every member.</p>
-        <button type="button" class="btn btn-primary mt" id="already-board-btn">See leaderboard</button>
+        <div class="row mt" style="justify-content:center">
+          <button type="button" class="btn btn-primary" id="already-board-btn">See leaderboard</button>
+          <button type="button" class="btn" id="already-practice-btn">Practice mode</button>
+        </div>
       </section>
     `;
     document.getElementById('already-board-btn').addEventListener('click', () => nav('board'));
+    document.getElementById('already-practice-btn').addEventListener('click', () => nav('practice'));
     return;
   }
 
   if (!QZ) {
-    QZ = { qs: [], i: 0, score: 0, secs: 30, results: [], answers: [], review: [], locked: false, loading: !!S.serverUrl, timer: null };
-    if (S.serverUrl) {
+    QZ = { qs: [], i: 0, score: 0, secs: 30, results: [], answers: [], review: [], locked: false, loading: isOnlineRoom(), timer: null };
+    if (isOnlineRoom()) {
       loadOnlineQuiz();
     } else {
       try {
@@ -809,7 +1214,7 @@ function drawQuizQuestion(page) {
         <span class="pill pill-accent">${esc(S.community.todayTopic)}</span>
         <div class="row" style="gap:8px">
           <span class="pill tabular" id="q-timer">${QZ.secs}s</span>
-          <span class="pill tabular">Q ${QZ.i + 1}/${QZ.qs.length}${S.serverUrl ? '' : ` · ${QZ.score} pts`}</span>
+          <span class="pill tabular">Q ${QZ.i + 1}/${QZ.qs.length}${isOnlineRoom() ? '' : ` · ${QZ.score} pts`}</span>
         </div>
       </div>
       <div class="timerbar" role="progressbar" aria-label="Time remaining" aria-valuemin="0" aria-valuemax="30" aria-valuenow="${QZ.secs}">
@@ -861,7 +1266,7 @@ function submitAnswer(chosenIndex) {
   clearInterval(QZ.timer);
 
   const q = QZ.qs[QZ.i];
-  const online = !!S.serverUrl;
+  const online = isOnlineRoom();
   const secsLeft = Math.max(0, QZ.secs);
 
   if (online) {
@@ -931,6 +1336,10 @@ function submitAnswer(chosenIndex) {
         saveState();
         persistOfflineRegistry();
       }
+      // Capture missed daily quiz questions into the local Mistake Bank.
+      for (const item of summary.review) {
+        if (!item.isCorrect) recordMistake(item, summary.topic);
+      }
       if (view === 'quiz') {
         renderResultWithReview(document.getElementById('page'), summary);
       }
@@ -944,14 +1353,17 @@ function submitAnswer(chosenIndex) {
 function renderResultWithReview(page, summary) {
   if (!page) return;
   const review = Array.isArray(summary.review) ? summary.review : [];
+  const missedCount = review.filter((item) => !item.isCorrect).length;
   page.innerHTML = `
     <section class="card center mb">
       <span class="pill pill-accent">${esc(summary.topic || S.community.todayTopic)}</span>
       <h2 class="mt-sm" style="font-size:22px">Quiz complete</h2>
       <p class="stat-value mt-sm" style="font-size:40px">${summary.score}<span class="muted" style="font-size:16px;font-weight:500"> / ${summary.total} pts</span></p>
       <p class="muted mt-sm">${summary.correct}/${review.length || 5} correct (speed bonus included)</p>
+      ${missedCount ? `<p class="muted small-text mt-sm">${missedCount} missed ${missedCount === 1 ? 'question was' : 'questions were'} saved to your Mistake Bank in Practice.</p>` : ''}
       <div class="row mt" style="justify-content:center">
         <button type="button" class="btn btn-primary" id="result-board-btn">View leaderboard</button>
+        <button type="button" class="btn" id="result-practice-btn">Practice mistakes</button>
         <button type="button" class="btn" id="result-notes-btn">Share notes</button>
       </div>
     </section>
@@ -999,7 +1411,193 @@ function renderResultWithReview(page, summary) {
   `;
 
   document.getElementById('result-board-btn').addEventListener('click', () => nav('board'));
+  document.getElementById('result-practice-btn').addEventListener('click', () => nav('practice'));
   document.getElementById('result-notes-btn').addEventListener('click', () => nav('notes'));
+}
+
+/* ================= UNSCORED PRACTICE MODE & MISTAKE BANK ================= */
+
+function shuffleArray(list) {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function startPracticeRun(topic) {
+  const bank = BANK[topic];
+  if (!bank || !bank.length) return toast('No questions available for that topic');
+  const chosen = shuffleArray(bank).slice(0, 5).map(([q, opts, ans]) => ({ q, opts, ans, topic }));
+  PR = { mode: 'topic', label: topic, qs: chosen, i: 0, correct: 0, picked: null, removedFromBank: false };
+  render(true);
+}
+
+function startMistakePractice() {
+  const saved = mistakesList();
+  if (!saved.length) return toast('Your mistake bank is empty');
+  const chosen = shuffleArray(saved).slice(0, 5);
+  PR = { mode: 'mistakes', label: 'Mistake Bank', qs: chosen, i: 0, correct: 0, picked: null, removedFromBank: false };
+  render(true);
+}
+
+function renderPractice(page) {
+  if (PR && PR.i < PR.qs.length) {
+    renderPracticeQuestion(page);
+    return;
+  }
+  if (PR && PR.i >= PR.qs.length) {
+    const done = PR;
+    PR = null;
+    const remaining = mistakesList().length;
+    page.innerHTML = `
+      <section class="card center">
+        <span class="pill pill-accent">${esc(done.label)}</span>
+        <h2 class="mt-sm" style="font-size:22px">Practice finished</h2>
+        <p class="stat-value mt-sm">${done.correct}/${done.qs.length}</p>
+        <p class="muted mt-sm">Unscored session: your daily score and leaderboard were not affected.</p>
+        <p class="muted small-text mt-sm">Mistake bank remaining: ${remaining} ${remaining === 1 ? 'question' : 'questions'}</p>
+        <div class="row mt" style="justify-content:center">
+          <button type="button" class="btn btn-primary" id="pr-again-btn">Back to practice</button>
+          ${remaining ? '<button type="button" class="btn" id="pr-mistakes-btn">Practice mistakes</button>' : ''}
+        </div>
+      </section>
+    `;
+    document.getElementById('pr-again-btn').addEventListener('click', () => render(true));
+    const retryBtn = document.getElementById('pr-mistakes-btn');
+    if (retryBtn) retryBtn.addEventListener('click', startMistakePractice);
+    return;
+  }
+
+  const mistakes = mistakesList();
+  const options = builtInTopics.filter((t) => Array.isArray(BANK[t]) && BANK[t].length > 0);
+  if (!options.includes(practiceSelectedTopic) && options.length) {
+    practiceSelectedTopic = options[0];
+  }
+
+  page.innerHTML = `
+    <section class="card mb">
+      <h2>Practice mode (unscored)</h2>
+      <p class="muted">Drill any built-in or syllabus topic with instant feedback. Scores do not affect your daily quiz or leaderboard.</p>
+      <label for="practice-topic-sel">Choose a topic</label>
+      <select id="practice-topic-sel">
+        ${options.map((t) => `<option value="${esc(t)}" ${t === practiceSelectedTopic ? 'selected' : ''}>${esc(t)} (${BANK[t].length} questions)</option>`).join('')}
+      </select>
+      <button type="button" class="btn btn-primary mt" id="start-practice-btn">Start 5-question practice</button>
+    </section>
+
+    <section class="card">
+      <h2>Personal Mistake Bank</h2>
+      <p class="muted">Missed questions from both your Daily Quiz and Practice runs are saved locally in this browser. Answer one correctly here to clear it.</p>
+      <div class="mistake-card mt">
+        <div>
+          <div class="mistake-count">${mistakes.length}</div>
+          <div class="muted small-text">saved ${mistakes.length === 1 ? 'mistake' : 'mistakes'} to review</div>
+        </div>
+        <div class="row" style="gap:8px">
+          <button type="button" class="btn btn-primary btn-small" id="practice-mistakes-btn" ${mistakes.length ? '' : 'disabled'}>Practice missed questions</button>
+          <button type="button" class="btn btn-danger btn-small" id="clear-mistakes-btn" ${mistakes.length ? '' : 'disabled'}>Clear</button>
+        </div>
+      </div>
+    </section>
+  `;
+
+  document.getElementById('practice-topic-sel').addEventListener('change', (e) => {
+    practiceSelectedTopic = e.target.value;
+  });
+  document.getElementById('start-practice-btn').addEventListener('click', () => {
+    startPracticeRun(practiceSelectedTopic);
+  });
+  document.getElementById('practice-mistakes-btn').addEventListener('click', startMistakePractice);
+  document.getElementById('clear-mistakes-btn').addEventListener('click', () => {
+    if (!confirm('Clear all saved questions from your Mistake Bank?')) return;
+    saveMistakes({});
+    render(true);
+    toast('Mistake Bank cleared');
+  });
+}
+
+function renderPracticeQuestion(page) {
+  const item = PR.qs[PR.i];
+  const answered = PR.picked !== null;
+  const isRight = answered && PR.picked === item.ans;
+
+  page.innerHTML = `
+    <section class="card">
+      <div class="row-between">
+        <div class="row" style="gap:8px">
+          <span class="pill pill-accent">${esc(PR.label)}</span>
+          <span class="pill">${esc(item.topic || 'Review')}</span>
+        </div>
+        <span class="pill tabular">Q ${PR.i + 1}/${PR.qs.length} · ${PR.correct} right</span>
+      </div>
+      <h2 class="quiz-question mt">${esc(item.q)}</h2>
+      <div id="pr-opts">
+        ${item.opts.map((opt, idx) => {
+          let cls = '';
+          if (answered) {
+            if (idx === item.ans) cls = 'correct';
+            else if (idx === PR.picked) cls = 'wrong';
+          }
+          return `
+            <button type="button" class="opt ${cls}" data-pr-opt="${idx}" ${answered ? 'disabled' : ''}>
+              <span class="opt-key" aria-hidden="true">${idx + 1}</span>
+              <span>${esc(opt)}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+      ${answered ? `
+        <div class="practice-feedback ${isRight ? 'is-ok' : 'is-bad'}" role="status">
+          ${isRight
+            ? (PR.removedFromBank ? 'Correct. Removed from your Mistake Bank.' : 'Correct.')
+            : `Incorrect. Correct answer: ${OPTION_LETTERS[item.ans]}. ${esc(item.opts[item.ans])}`}
+        </div>
+        <div class="row mt">
+          <button type="button" class="btn btn-primary" id="pr-next-btn">${PR.i + 1 >= PR.qs.length ? 'Finish practice' : 'Next question'}</button>
+          <button type="button" class="btn btn-small" id="pr-exit-btn">Exit</button>
+        </div>
+      ` : `
+        <div class="row-between mt">
+          <p class="quiz-hint" style="margin:0">Unscored practice. Press keys 1 to 4 to answer.</p>
+          <button type="button" class="btn btn-small" id="pr-exit-btn">Exit</button>
+        </div>
+      `}
+    </section>
+  `;
+
+  page.querySelectorAll('[data-pr-opt]').forEach((btn) => {
+    btn.addEventListener('click', () => answerPracticeQuestion(Number(btn.dataset.prOpt)));
+  });
+  const nextBtn = document.getElementById('pr-next-btn');
+  if (nextBtn) nextBtn.addEventListener('click', advancePracticeQuestion);
+  document.getElementById('pr-exit-btn').addEventListener('click', () => {
+    PR = null;
+    render(true);
+  });
+}
+
+function answerPracticeQuestion(idx) {
+  if (!PR || PR.picked !== null) return;
+  const item = PR.qs[PR.i];
+  PR.picked = idx;
+  if (idx === item.ans) {
+    PR.correct++;
+    PR.removedFromBank = PR.mode === 'mistakes' ? removeMistakeByQuestion(item.q) : false;
+  } else {
+    PR.removedFromBank = false;
+    recordMistake(item, item.topic || PR.label);
+  }
+  renderPracticeQuestion(document.getElementById('page'));
+}
+
+function advancePracticeQuestion() {
+  if (!PR) return;
+  PR.i++;
+  PR.picked = null;
+  PR.removedFromBank = false;
+  render(true);
 }
 
 /* ================= VOTES ================= */
@@ -1065,7 +1663,7 @@ async function recommendTopic() {
   const name = input.value.trim();
   if (!name) return toast('Enter a topic name first');
 
-  if (S.serverUrl) {
+  if (isOnlineRoom()) {
     try {
       const data = await apiPost('/api/recommend', { name });
       S.community = data.community;
@@ -1099,7 +1697,7 @@ async function voteTopic(index) {
   const target = recs[index];
   if (!target) return;
 
-  if (S.serverUrl) {
+  if (isOnlineRoom()) {
     try {
       const data = await apiPost('/api/vote', { topic: target.name });
       S.community = data.community;
@@ -1126,7 +1724,7 @@ async function voteTopic(index) {
 }
 
 async function lockTopTopic() {
-  if (S.serverUrl) {
+  if (isOnlineRoom()) {
     try {
       const data = await apiPost('/api/topic/lock', {});
       S.community = data.community;
@@ -1151,24 +1749,210 @@ async function lockTopTopic() {
   toast(`"${top.name}" locked for tomorrow`);
 }
 
-/* ================= LEADERBOARD ================= */
+/* ================= LEADERBOARD & SHAREABLE RESULT CARDS ================= */
 
-function renderBoard(page) {
-  const board = members()
+function getSortedBoard() {
+  return members()
     .map((m) => ({ m, pts: weeklyScore(m) }))
     .sort((a, b) => b.pts - a.pts || a.m.name.localeCompare(b.m.name));
+}
+
+function buildTextSummary(board) {
   const user = me();
+  const wk = weekKey();
+  const tz = roomTimezone();
+  const rankIdx = board.findIndex((row) => row.m.id === S.userId);
+  const myPts = rankIdx >= 0 ? board[rankIdx].pts : 0;
+  const streak = calcStreak(user);
+  const blocks = weekDates(tz).map((date) => (user && user.results && user.results[date] ? '🟩' : '⬜')).join('');
+  const top3 = board.slice(0, 3).map((row, i) => `${i + 1}. ${row.m.name}: ${row.pts} pts`).join('\n');
+  return [
+    `QuizHive | ${S.community.name} (${wk})`,
+    `Week: ${blocks}`,
+    `My rank: #${rankIdx + 1} (${myPts} pts, ${streak}-day streak)`,
+    '',
+    'Top standings:',
+    top3,
+    sameOriginUrl ? `\nJoin code: ${S.community.code} (${sameOriginUrl}/?join=${S.community.code})` : `\nJoin code: ${S.community.code}`,
+  ].join('\n');
+}
+
+function downloadPngCard(board) {
+  const isDark = currentTheme() === 'dark';
+  const palette = isDark
+    ? {
+        bg: '#0f1218',
+        surface: '#171b24',
+        subtle: '#1f2532',
+        border: '#272e3d',
+        text: '#eef1f6',
+        muted: '#9aa4b5',
+        accent: '#8294ff',
+        accentSoft: '#1f2642',
+        teal: '#45c4b8',
+      }
+    : {
+        bg: '#f6f7f9',
+        surface: '#ffffff',
+        subtle: '#eef1f5',
+        border: '#dde2ea',
+        text: '#181c24',
+        muted: '#525b6c',
+        accent: '#3f4fd6',
+        accentSoft: '#ebeefe',
+        teal: '#0e746d',
+      };
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 1200;
+  canvas.height = 630;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return toast('Canvas is unavailable in this browser');
+
+  const roundRect = (x, y, w, h, r) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  };
+
+  // Canvas background
+  ctx.fillStyle = palette.bg;
+  ctx.fillRect(0, 0, 1200, 630);
+
+  // Outer card
+  roundRect(48, 48, 1104, 534, 24);
+  ctx.fillStyle = palette.surface;
+  ctx.fill();
+  ctx.strokeStyle = palette.border;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Brand badge
+  roundRect(92, 92, 54, 54, 14);
+  ctx.fillStyle = palette.accent;
+  ctx.fill();
+  ctx.fillStyle = isDark ? '#0f1218' : '#ffffff';
+  ctx.font = '700 22px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('QH', 119, 120);
+
+  // Title & subtitle
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = palette.text;
+  ctx.font = '700 38px system-ui, -apple-system, sans-serif';
+  ctx.fillText(S.community.name.slice(0, 34), 166, 122);
+  ctx.fillStyle = palette.muted;
+  ctx.font = '500 22px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`Weekly Standings · ${weekKey()} · ${roomTimezone()}`, 166, 152);
+
+  // Player summary card (left)
+  const user = me();
+  const rankIdx = board.findIndex((row) => row.m.id === S.userId);
+  const myPts = rankIdx >= 0 ? board[rankIdx].pts : 0;
+  const streak = calcStreak(user);
+
+  roundRect(92, 204, 380, 290, 18);
+  ctx.fillStyle = palette.accentSoft;
+  ctx.fill();
+  ctx.strokeStyle = palette.accent;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = palette.accent;
+  ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+  ctx.fillText('YOUR SUMMARY', 124, 248);
+
+  ctx.fillStyle = palette.text;
+  ctx.font = '700 68px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`#${rankIdx + 1}`, 124, 330);
+
+  ctx.fillStyle = palette.muted;
+  ctx.font = '600 22px system-ui, -apple-system, sans-serif';
+  ctx.fillText(user ? user.name : 'Player', 124, 372);
+
+  ctx.fillStyle = palette.text;
+  ctx.font = '700 28px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`${myPts} pts`, 124, 424);
+
+  ctx.fillStyle = palette.teal;
+  ctx.font = '600 22px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`${streak}-day streak`, 124, 462);
+
+  // Top 3 standings (right)
+  ctx.fillStyle = palette.muted;
+  ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+  ctx.fillText('TOP STANDINGS', 514, 232);
+
+  const top3 = board.slice(0, 3);
+  top3.forEach((row, idx) => {
+    const y = 256 + idx * 82;
+    roundRect(514, y, 594, 68, 14);
+    ctx.fillStyle = row.m.id === S.userId ? palette.accentSoft : palette.subtle;
+    ctx.fill();
+    ctx.strokeStyle = row.m.id === S.userId ? palette.accent : palette.border;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = palette.muted;
+    ctx.font = '700 24px monospace';
+    ctx.fillText(`#${idx + 1}`, 540, y + 42);
+
+    ctx.fillStyle = palette.text;
+    ctx.font = '600 24px system-ui, -apple-system, sans-serif';
+    ctx.fillText(row.m.name.slice(0, 22), 596, y + 42);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = palette.text;
+    ctx.font = '700 24px monospace';
+    ctx.fillText(`${row.pts} pts`, 1082, y + 42);
+    ctx.textAlign = 'left';
+  });
+
+  // Footer
+  ctx.fillStyle = palette.muted;
+  ctx.font = '500 18px monospace';
+  const footerHost = sameOriginUrl ? sameOriginUrl.replace(/^https?:\/\//, '') : 'QuizHive';
+  ctx.fillText(`Room code: ${S.community.code}`, 92, 544);
+  ctx.textAlign = 'right';
+  ctx.fillText(footerHost, 1108, 544);
+
+  const link = document.createElement('a');
+  link.download = `quizhive-${S.community.code.toLowerCase()}-${weekKey()}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+  toast('Result card downloaded');
+}
+
+function renderBoard(page) {
+  const board = getSortedBoard();
+  const user = me();
+  const tz = roomTimezone();
 
   page.innerHTML = `
-    ${isSaturday() ? `
+    ${isSaturday(tz) ? `
       <section class="card report-banner mb">
         <h2>Saturday weekly report</h2>
-        <p class="muted">Final standings for ${esc(weekKey())} are ready below.</p>
+        <p class="muted">Final standings for ${esc(weekKey())} (${esc(tz)}) are ready below.</p>
       </section>
     ` : ''}
 
     <section class="card">
-      <h2>Weekly leaderboard (${esc(weekKey())})</h2>
+      <div class="row-between mb">
+        <div>
+          <h2 style="margin-bottom:2px">Weekly leaderboard (${esc(weekKey())})</h2>
+          <p class="muted small-text">Room timezone: ${esc(tz)}</p>
+        </div>
+        <div class="share-actions">
+          <button type="button" class="btn btn-quiet btn-small" id="copy-summary-btn">Copy text summary</button>
+          <button type="button" class="btn btn-primary btn-small" id="download-card-btn">Download PNG card</button>
+        </div>
+      </div>
       ${board.map((row, idx) => `
         <div class="lb-row ${row.m.id === S.userId ? 'me' : ''}">
           <span class="rank">${idx + 1}</span>
@@ -1186,10 +1970,10 @@ function renderBoard(page) {
     <section class="card mt">
       <h2>Your week at a glance</h2>
       <div class="week-grid mt-sm">
-        ${weekDates().map((date) => {
+        ${weekDates(tz).map((date) => {
           const r = user && user.results ? user.results[date] : null;
-          const dt = new Date(date + 'T00:00:00Z');
-          const dayName = dt.toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' });
+          const [y, m, d] = date.split('-').map(Number);
+          const dayName = new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' });
           return `
             <div class="day-cell ${r ? 'played' : ''}">
               <div class="day-label">${esc(dayName)}</div>
@@ -1200,7 +1984,7 @@ function renderBoard(page) {
       </div>
     </section>
 
-    ${S.serverUrl && S.report && Array.isArray(S.report.history) && S.report.history.length ? `
+    ${isOnlineRoom() && S.report && Array.isArray(S.report.history) && S.report.history.length ? `
       <section class="card mt">
         <h2>Past weekly winners</h2>
         ${S.report.history.map((item) => `
@@ -1213,9 +1997,21 @@ function renderBoard(page) {
       </section>
     ` : ''}
   `;
+
+  document.getElementById('copy-summary-btn').addEventListener('click', () => copyText(buildTextSummary(board), 'Summary'));
+  document.getElementById('download-card-btn').addEventListener('click', () => downloadPngCard(board));
 }
 
 /* ================= NOTES ================= */
+
+function canDraftQuizFromNote(note) {
+  if (!isHost() || !isOnlineRoom()) return false;
+  if (note.body && note.body.trim()) return true;
+  if (note.hasFile && note.fileName) {
+    return /\.(txt|md)$/i.test(note.fileName);
+  }
+  return false;
+}
 
 function renderNotes(page) {
   const notes = [...(S.community.notes || [])].reverse();
@@ -1243,10 +2039,11 @@ function renderNotes(page) {
         ? '<p class="muted">No notes shared yet.</p>'
         : notes.map((n) => {
             const name = n.fileName || n.file || '';
-            const downloadHref = S.serverUrl && n.id && n.hasFile
+            const downloadHref = isOnlineRoom() && n.id && n.hasFile
               ? `${S.serverUrl}/api/communities/${encodeURIComponent(S.community.code)}/notes/${encodeURIComponent(n.id)}/file?token=${encodeURIComponent(S.token)}`
               : '';
             const canDelete = n.authorId === S.userId || isHost();
+            const canDraft = canDraftQuizFromNote(n);
             return `
               <article class="note">
                 <div class="row-between">
@@ -1254,11 +2051,12 @@ function renderNotes(page) {
                   <span class="muted small-text">${esc(n.author)} · ${new Date(n.ts).toLocaleDateString()}</span>
                 </div>
                 <p class="note-body">${esc(n.body) || '(attachment only)'}</p>
-                ${(name || canDelete) ? `
+                ${(name || canDelete || canDraft) ? `
                   <div class="note-actions">
                     ${downloadHref
                       ? `<a class="file-link" href="${esc(downloadHref)}" download="${esc(name)}">Download ${esc(name)}</a>`
                       : (name ? `<span class="pill">${esc(name)}</span>` : '')}
+                    ${canDraft ? `<button type="button" class="btn btn-quiet btn-small" data-draft-note="${esc(n.id)}">Draft quiz from note</button>` : ''}
                     ${canDelete ? `<button type="button" class="btn btn-danger btn-small" data-del-note="${esc(n.id)}">Delete</button>` : ''}
                   </div>
                 ` : ''}
@@ -1272,9 +2070,40 @@ function renderNotes(page) {
     event.preventDefault();
     addNote();
   });
+  page.querySelectorAll('[data-draft-note]').forEach((btn) => {
+    btn.addEventListener('click', () => draftQuizFromNote(btn.dataset.draftNote, btn));
+  });
   page.querySelectorAll('[data-del-note]').forEach((btn) => {
     btn.addEventListener('click', () => deleteNote(btn.dataset.delNote));
   });
+}
+
+async function draftQuizFromNote(noteId, btn) {
+  if (!isOnlineRoom()) return;
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Drafting...';
+  try {
+    const data = await apiPost('/api/note/generate-quiz', { noteId });
+    customDraft = {
+      topic: data.topic || '',
+      questions: data.questions.map((q) => ({
+        q: q.q,
+        opts: [...q.opts],
+        ans: Number(q.ans),
+      })),
+    };
+    builderError = '';
+    builderDirty = true;
+    nav('admin');
+    toast('Quiz draft loaded into the builder. Review and save.');
+    const form = document.getElementById('custom-quiz-form');
+    if (form) form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (error) {
+    toast(error.message, 4500);
+    btn.disabled = false;
+    btn.textContent = original;
+  }
 }
 
 async function addNote() {
@@ -1289,7 +2118,7 @@ async function addNote() {
     if (file.size > MAX_UPLOAD_BYTES) return toast('Attachment must be no larger than 2 MB');
   }
 
-  if (S.serverUrl) {
+  if (isOnlineRoom()) {
     try {
       let data;
       if (file) {
@@ -1326,12 +2155,12 @@ async function addNote() {
   saveState();
   persistOfflineRegistry();
   render();
-  toast('Note shared locally');
+  toast(isDemoMode ? 'Note added to demo session' : 'Note shared locally');
 }
 
 async function deleteNote(noteId) {
   if (!confirm('Delete this note?')) return;
-  if (S.serverUrl) {
+  if (isOnlineRoom()) {
     try {
       const data = await apiPost('/api/note/delete', { noteId });
       S.community = data.community;
@@ -1360,6 +2189,8 @@ function renderAdmin(page) {
     ...(S.community.customTopics || []),
     ...(S.community.customQuizzes || []).map((q) => q.topic),
   ])];
+  const currentTz = roomTimezone();
+  const tzOptions = [...new Set([currentTz, ...COMMON_TIMEZONES])];
 
   page.innerHTML = `
     <section class="card mb">
@@ -1373,6 +2204,20 @@ function renderAdmin(page) {
         }).join('')}
       </select>
       <button type="button" class="btn btn-primary mt" id="set-topic-btn">Set as today's topic</button>
+    </section>
+
+    <section class="card mb">
+      <h2>Room timezone</h2>
+      <p class="muted">Controls daily topic rollover, streaks, and Saturday reports for everyone in this room.</p>
+      <div class="tz-row mt-sm">
+        <div>
+          <label for="tzSel">IANA timezone</label>
+          <select id="tzSel">
+            ${tzOptions.map((tz) => `<option value="${esc(tz)}" ${tz === currentTz ? 'selected' : ''}>${esc(tz)}</option>`).join('')}
+          </select>
+        </div>
+        <button type="button" class="btn btn-quiet" id="save-tz-btn">Save timezone</button>
+      </div>
     </section>
 
     <section class="card mb">
@@ -1444,7 +2289,7 @@ function renderAdmin(page) {
             ${m.role === 'host' ? '<span class="pill pill-warn">Host</span>' : ''}
           </span>
           <span class="pts">${weeklyScore(m)} pts</span>
-          ${S.serverUrl && m.id !== S.userId ? `
+          ${isOnlineRoom() && m.id !== S.userId ? `
             <button type="button" class="btn btn-small" data-host="${esc(m.id)}">Make host</button>
             <button type="button" class="btn btn-danger btn-small" data-kick="${esc(m.id)}">Kick</button>
           ` : ''}
@@ -1452,7 +2297,7 @@ function renderAdmin(page) {
       `).join('')}
     </section>
 
-    ${S.serverUrl ? `
+    ${isOnlineRoom() ? `
       <section class="card">
         <h2>Danger zone</h2>
         <p class="muted">Deleting the community permanently removes its members, scores, and notes.</p>
@@ -1462,6 +2307,7 @@ function renderAdmin(page) {
   `;
 
   document.getElementById('set-topic-btn').addEventListener('click', setTodayTopic);
+  document.getElementById('save-tz-btn').addEventListener('click', saveTimezone);
   document.getElementById('clear-builder-btn').addEventListener('click', () => {
     customDraft = createEmptyDraft();
     builderError = '';
@@ -1514,6 +2360,31 @@ function renderAdmin(page) {
   if (delBtn) delBtn.addEventListener('click', deleteCommunity);
 }
 
+async function saveTimezone() {
+  const timezone = document.getElementById('tzSel').value;
+  if (!timezone) return;
+
+  if (isOnlineRoom()) {
+    try {
+      const data = await apiPost('/api/timezone', { timezone });
+      S.community = data.community;
+      saveState();
+      render(true);
+      toast(`Timezone updated to ${data.timezone}`);
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+
+  S.community.timezone = timezone;
+  S.community.updatedAt = Date.now();
+  saveState();
+  persistOfflineRegistry();
+  render(true);
+  toast(`Timezone updated to ${timezone}`);
+}
+
 function loadJsonIntoBuilder() {
   const raw = document.getElementById('importJsonInput').value.trim();
   if (!raw) return toast('Paste JSON questions first');
@@ -1547,7 +2418,7 @@ async function setTodayTopic() {
   const topic = document.getElementById('topicSel').value;
   if (!topic) return;
 
-  if (S.serverUrl) {
+  if (isOnlineRoom()) {
     try {
       const data = await apiPost('/api/topic', { topic });
       S.community = data.community;
@@ -1596,7 +2467,7 @@ async function saveCustomQuiz() {
   }
 
   builderError = '';
-  if (!S.serverUrl) {
+  if (!isOnlineRoom()) {
     S.community.customQuizzes = (S.community.customQuizzes || []).filter(
       (q) => !(q.topic.toLowerCase() === topic.toLowerCase() && q.date === todayKey())
     );
@@ -1657,9 +2528,7 @@ async function deleteCommunity() {
   if (!confirm('Permanently delete this community and all of its notes?')) return;
   try {
     await apiPost('/api/delete-community', {});
-    localStorage.removeItem(LS);
-    S = null;
-    QZ = null;
+    clearCurrentSession();
     view = 'home';
     render();
     toast('Community deleted');
@@ -1669,13 +2538,11 @@ async function deleteCommunity() {
 }
 
 async function leaveCommunity() {
-  if (S && S.serverUrl) {
+  if (isOnlineRoom()) {
     if (isHost()) return toast('Transfer host or delete the community before leaving.');
     try {
       await apiPost('/api/leave', {});
-      localStorage.removeItem(LS);
-      S = null;
-      QZ = null;
+      clearCurrentSession();
       view = 'home';
       render();
       toast('You left the community');
@@ -1691,9 +2558,7 @@ async function leaveCommunity() {
   S.community.updatedAt = Date.now();
   all[S.community.code] = S.community;
   localStorage.setItem(`${LS}_net`, JSON.stringify(all));
-  localStorage.removeItem(LS);
-  S = null;
-  QZ = null;
+  clearCurrentSession();
   view = 'home';
   render();
   toast('You left the community');
@@ -1702,23 +2567,36 @@ async function leaveCommunity() {
 /* ================= KEYBOARD & SMART POLLING ================= */
 
 document.addEventListener('keydown', (event) => {
-  if (view !== 'quiz' || !QZ || QZ.loading || QZ.locked) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   const tag = event.target && event.target.tagName;
   if (tag && /^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
-  if (event.key >= '1' && event.key <= '4') {
-    event.preventDefault();
-    submitAnswer(Number(event.key) - 1);
+
+  if (view === 'quiz' && QZ && !QZ.loading && !QZ.locked) {
+    if (event.key >= '1' && event.key <= '4') {
+      event.preventDefault();
+      submitAnswer(Number(event.key) - 1);
+    }
+    return;
+  }
+
+  if (view === 'practice' && PR && PR.i < PR.qs.length) {
+    if (PR.picked === null && event.key >= '1' && event.key <= '4') {
+      event.preventDefault();
+      answerPracticeQuestion(Number(event.key) - 1);
+    } else if (PR.picked !== null && event.key === 'Enter') {
+      event.preventDefault();
+      advancePracticeQuestion();
+    }
   }
 });
 
 setInterval(async () => {
   if (document.hidden || !S || !S.community) return;
-  if (!S.serverUrl) {
+  if (!isOnlineRoom()) {
     persistOfflineRegistry();
     return;
   }
-  if (pollInFlight || view === 'quiz') return;
+  if (pollInFlight || view === 'quiz' || view === 'practice') return;
   pollInFlight = true;
   try {
     const changed = await pullState();
@@ -1739,7 +2617,12 @@ setInterval(async () => {
 /* ================= BOOT ================= */
 
 initTheme();
+registerServiceWorker();
 render();
+checkHashRestore();
+window.addEventListener('hashchange', () => {
+  checkHashRestore();
+});
 if (sameOriginUrl) {
   syncTopicsFromServer(sameOriginUrl);
 }

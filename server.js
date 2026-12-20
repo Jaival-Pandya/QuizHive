@@ -65,6 +65,9 @@ const STATIC_ASSETS = {
   '/styles.css': { file: 'styles.css', contentType: 'text/css; charset=utf-8', cacheControl: 'public, max-age=300' },
   '/app.js': { file: 'app.js', contentType: 'application/javascript; charset=utf-8', cacheControl: 'public, max-age=300' },
   '/bank.js': { file: 'bank.js', contentType: 'application/javascript; charset=utf-8', cacheControl: 'public, max-age=300' },
+  '/manifest.json': { file: 'manifest.json', contentType: 'application/manifest+json; charset=utf-8', cacheControl: 'no-cache' },
+  '/sw.js': { file: 'sw.js', contentType: 'application/javascript; charset=utf-8', cacheControl: 'no-cache' },
+  '/icon.svg': { file: 'icon.svg', contentType: 'image/svg+xml', cacheControl: 'public, max-age=86400' },
 };
 
 const staticCache = new Map();
@@ -196,10 +199,9 @@ function requireHostOrAuthor(community, member, authorId) {
   }
 }
 
-function getQuizBank(community, topic) {
+function getQuizBank(community, topic, today = Store.todayKey(community.timezone)) {
   if (!topic) return null;
   if (BANK[topic]) return BANK[topic];
-  const today = Store.todayKey();
   const custom = (community.customQuizzes || []).find(
     (quiz) => quiz.topic.toLowerCase() === topic.toLowerCase() && quiz.date === today
   );
@@ -224,7 +226,7 @@ function normalizeCustomQuestions(questions) {
   }));
 }
 
-async function generateGeminiQuiz(topic) {
+async function generateGeminiQuiz(promptText) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`;
   let response;
   try {
@@ -235,11 +237,7 @@ async function generateGeminiQuiz(topic) {
       body: JSON.stringify({
         contents: [
           {
-            parts: [
-              {
-                text: `Create exactly 5 clear multiple-choice quiz questions about ${topic}. Return only a JSON array of objects with keys q (string), opts (array of four distinct strings), and ans (zero-based integer index 0 to 3).`,
-              },
-            ],
+            parts: [{ text: promptText }],
           },
         ],
         generationConfig: { responseMimeType: 'application/json' },
@@ -262,6 +260,18 @@ async function generateGeminiQuiz(topic) {
     throw httpError('Question generator returned an invalid quiz.', 503);
   }
   return normalizeCustomQuestions(questions);
+}
+
+async function generateGeminiQuizForTopic(topic) {
+  return generateGeminiQuiz(
+    `Create exactly 5 clear multiple-choice quiz questions about ${topic}. Return only a JSON array of objects with keys q (string), opts (array of four distinct strings), and ans (zero-based integer index 0 to 3).`
+  );
+}
+
+async function generateGeminiQuizFromNote(noteTitle, noteText) {
+  return generateGeminiQuiz(
+    `Create exactly 5 clear multiple-choice quiz questions grounded strictly in the following study note. Do not invent facts outside the note. Return only a JSON array of objects with keys q (string), opts (array of four distinct strings), and ans (zero-based integer index 0 to 3).\n\nNote title: ${noteTitle}\n\nNote content:\n${noteText}`
+  );
 }
 
 function scoreAnswers(questions, answers) {
@@ -300,21 +310,19 @@ function safeFileName(name) {
   return path.basename(String(name || 'attachment')).replace(/[\r\n"\\]/g, '_').slice(0, 120) || 'attachment';
 }
 
-function weeklyBoard(community, week) {
+function weeklyBoard(community, week, timeZone = community.timezone || Store.DEFAULT_TIMEZONE) {
+  const today = Store.todayKey(timeZone);
   return community.members
     .map((member) => {
       const results = Object.entries(member.results || {}).filter(
-        ([date]) => Store.weekKey(new Date(date)) === week
+        ([date]) => Store.weekKey(date, timeZone) === week
       );
       const played = new Set(Object.keys(member.results || {}));
       let streak = 0;
-      const cursor = new Date();
-      if (!played.has(cursor.toISOString().slice(0, 10))) {
-        cursor.setUTCDate(cursor.getUTCDate() - 1);
-      }
-      while (played.has(cursor.toISOString().slice(0, 10))) {
+      let cursor = played.has(today) ? today : Store.shiftDateKey(today, -1);
+      while (played.has(cursor)) {
         streak++;
-        cursor.setUTCDate(cursor.getUTCDate() - 1);
+        cursor = Store.shiftDateKey(cursor, -1);
       }
       return {
         id: member.id,
@@ -442,6 +450,14 @@ function createServer() {
 
     try {
       // Public endpoints
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/ping') {
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          return res.end();
+        }
+        return sendJson(res, 200, { ok: true, ts: Date.now() });
+      }
+
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/health') {
         const health = await Store.health();
         if (req.method === 'HEAD') {
@@ -464,6 +480,9 @@ function createServer() {
         const token = Store.newToken();
         const id = Store.newId();
         const now = Date.now();
+        const timezone = body.timezone && Store.isValidTimezone(String(body.timezone).trim())
+          ? String(body.timezone).trim()
+          : Store.DEFAULT_TIMEZONE;
         let community = null;
         for (let attempt = 0; attempt < 8; attempt++) {
           const roomCode = Store.newCode();
@@ -473,7 +492,8 @@ function createServer() {
             hostId: id,
             todayTopic: null,
             tomorrowTopic: null,
-            rolloverDate: Store.todayKey(),
+            rolloverDate: Store.todayKey(timezone),
+            timezone,
             topics: [],
             votes: {},
             notes: [],
@@ -539,7 +559,8 @@ function createServer() {
       const member = await Store.getMemberByToken(code, token);
       if (!member) throw httpError('Invalid token', 401);
 
-      const today = Store.todayKey();
+      const tz = meta.timezone || Store.DEFAULT_TIMEZONE;
+      const today = Store.todayKey(tz);
       let rolled = false;
       if (meta.rolloverDate !== today) {
         rolled = await Store.rolloverCommunity(code, today);
@@ -550,12 +571,13 @@ function createServer() {
         const currentMeta = rolled ? await Store.getCommunityMeta(code) : meta;
         const sinceParam = url.searchParams.get('since');
         if (sinceParam !== null && !rolled && sinceParam === String(currentMeta.updatedAt)) {
-          return sendJson(res, 200, { unchanged: true, updatedAt: currentMeta.updatedAt });
+          return sendJson(res, 200, { unchanged: true, updatedAt: currentMeta.updatedAt, memberId: member.id });
         }
         const community = await Store.getCommunity(code);
         return sendJson(res, 200, {
           unchanged: false,
           updatedAt: community.updatedAt,
+          memberId: member.id,
           community: Store.publicCommunity(community),
         });
       }
@@ -574,6 +596,21 @@ function createServer() {
 
       const community = await Store.getCommunity(code);
       if (!community) throw httpError('Community not found', 404);
+
+      if (req.method === 'POST' && url.pathname === '/api/timezone') {
+        requireHost(community, member);
+        const nextTz = String(body.timezone || '').trim();
+        if (!Store.isValidTimezone(nextTz)) {
+          throw httpError('Choose a valid IANA timezone (for example Asia/Kolkata or UTC).', 400);
+        }
+        await Store.updateCommunityMeta(code, { timezone: nextTz });
+        const nextToday = Store.todayKey(nextTz);
+        if (community.rolloverDate !== nextToday) {
+          await Store.rolloverCommunity(code, nextToday);
+        }
+        const updated = await Store.getCommunity(code);
+        return sendJson(res, 200, { ok: true, timezone: nextTz, community: Store.publicCommunity(updated) });
+      }
 
       if (req.method === 'POST' && url.pathname === '/api/topic') {
         requireHost(community, member);
@@ -622,10 +659,10 @@ function createServer() {
       if (req.method === 'GET' && pathParts[0] === 'api' && pathParts[1] === 'communities' && pathParts[3] === 'quiz') {
         if (!community.todayTopic) throw httpError('No topic set', 400);
         if (member.results[today]) throw httpError('Already played today', 409);
-        let bank = getQuizBank(community, community.todayTopic);
+        let bank = getQuizBank(community, community.todayTopic, today);
         if (!bank && process.env.GEMINI_API_KEY) {
           if (!applyRateLimit(checkLimit, 'gemini', req, res)) return;
-          const generated = await generateGeminiQuiz(community.todayTopic);
+          const generated = await generateGeminiQuizForTopic(community.todayTopic);
           await Store.upsertCustomQuiz(code, {
             topic: community.todayTopic,
             date: today,
@@ -646,7 +683,7 @@ function createServer() {
         if (!community.todayTopic) throw httpError('No topic set', 400);
         if (member.results[today]) throw httpError('Already played today', 409);
         const questions = deterministicQuestions(
-          getQuizBank(community, community.todayTopic),
+          getQuizBank(community, community.todayTopic, today),
           community.code,
           community.todayTopic,
           today
@@ -706,6 +743,35 @@ function createServer() {
         return sendJson(res, 201, { ok: true, community: Store.publicCommunity(updated), noteId: note.id });
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/note/generate-quiz') {
+        requireHost(community, member);
+        const noteId = String(body.noteId || '');
+        const note = (community.notes || []).find((item) => item.id === noteId);
+        if (!note) throw httpError('Note not found', 404);
+        let sourceText = `${note.title || ''}\n\n${note.body || ''}`.trim();
+        if (note.hasFile && note.fileName) {
+          const ext = path.extname(note.fileName).toLowerCase();
+          if (ext === '.txt' || ext === '.md') {
+            const file = await Store.getNoteFile(code, note.id);
+            if (file && file.data) {
+              sourceText = `${sourceText}\n\n${file.data.toString('utf8')}`.trim();
+            }
+          }
+        }
+        sourceText = sourceText.slice(0, 12000);
+        if (!sourceText) throw httpError('This note has no text content to generate a quiz from.', 400);
+        if (!process.env.GEMINI_API_KEY) {
+          throw httpError('GEMINI_API_KEY is not configured. Add it in your environment settings or enter questions manually.', 503);
+        }
+        if (!applyRateLimit(checkLimit, 'gemini', req, res)) return;
+        const questions = await generateGeminiQuizFromNote(note.title, sourceText);
+        return sendJson(res, 200, {
+          ok: true,
+          topic: String(note.title || 'Study Note Quiz').trim().slice(0, 60),
+          questions,
+        });
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/note/delete') {
         const noteId = String(body.noteId || '');
         const note = (community.notes || []).find((item) => item.id === noteId);
@@ -717,21 +783,21 @@ function createServer() {
       }
 
       if (req.method === 'GET' && pathParts[0] === 'api' && pathParts[1] === 'communities' && pathParts[3] === 'report') {
-        const currentWeek = Store.weekKey();
+        const currentWeek = Store.weekKey(new Date(), tz);
         const weekParam = url.searchParams.get('week');
         const week = weekParam && /^\d{4}-W\d{1,2}$/.test(weekParam) ? weekParam : currentWeek;
-        const board = weeklyBoard(community, week);
+        const board = weeklyBoard(community, week, tz);
         const existingWeeks = new Set((community.weeklySnapshots || []).map((item) => item.week));
         const completedWeeks = new Set(
           community.members.flatMap((item) =>
             Object.keys(item.results || {})
-              .map((date) => Store.weekKey(new Date(date)))
+              .map((date) => Store.weekKey(date, tz))
               .filter((itemWeek) => itemWeek !== currentWeek)
           )
         );
         for (const completedWeek of completedWeeks) {
           if (!existingWeeks.has(completedWeek)) {
-            await Store.upsertWeeklySnapshot(code, completedWeek, { board: weeklyBoard(community, completedWeek) }, Date.now());
+            await Store.upsertWeeklySnapshot(code, completedWeek, { board: weeklyBoard(community, completedWeek, tz) }, Date.now());
             existingWeeks.add(completedWeek);
           }
         }
@@ -745,7 +811,7 @@ function createServer() {
         const history = (refreshed.weeklySnapshots || [])
           .filter((item) => item.week !== week)
           .sort((a, b) => b.week.localeCompare(a.week));
-        return sendJson(res, 200, { week, isSaturday: new Date().getUTCDay() === 6, board, history });
+        return sendJson(res, 200, { week, isSaturday: Store.isSaturday(tz), board, history });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/leave') {

@@ -20,6 +20,35 @@ const DB_TMP = DB_FILE + '.tmp';
 
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MB per note attachment
 const MAX_MEMBERS = 50;
+const DEFAULT_TIMEZONE = 'Asia/Kolkata';
+
+const FALLBACK_TIMEZONES = [
+  'Asia/Kolkata',
+  'UTC',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Asia/Dubai',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'Australia/Sydney',
+];
+
+const SUPPORTED_TIMEZONES = new Set(
+  typeof Intl.supportedValuesOf === 'function'
+    ? Intl.supportedValuesOf('timeZone')
+    : FALLBACK_TIMEZONES
+);
+SUPPORTED_TIMEZONES.add('UTC');
+SUPPORTED_TIMEZONES.add(DEFAULT_TIMEZONE);
+
+function isValidTimezone(tz) {
+  if (typeof tz !== 'string' || !tz.trim()) return false;
+  return SUPPORTED_TIMEZONES.has(tz.trim());
+}
 
 let pool = null;
 let fileDb = null; // { communities: {} }
@@ -62,6 +91,7 @@ function normalizeFileCommunity(community) {
   community.members = community.members || [];
   community.customQuizzes = community.customQuizzes || [];
   community.weeklySnapshots = community.weeklySnapshots || [];
+  community.timezone = isValidTimezone(community.timezone) ? community.timezone : DEFAULT_TIMEZONE;
   community.updatedAt = Number(community.updatedAt || community.created || Date.now());
   for (const [date, previous] of Object.entries(community.votes)) {
     if (previous && previous.perTopic) continue;
@@ -88,7 +118,8 @@ function cloneForRead(community) {
     hostId: community.hostId,
     todayTopic: community.todayTopic || null,
     tomorrowTopic: community.tomorrowTopic || null,
-    rolloverDate: community.rolloverDate || todayKey(),
+    rolloverDate: community.rolloverDate || todayKey(community.timezone || DEFAULT_TIMEZONE),
+    timezone: isValidTimezone(community.timezone) ? community.timezone : DEFAULT_TIMEZONE,
     created: Number(community.created),
     updatedAt: Number(community.updatedAt || community.created),
     members: (community.members || []).map((m) => ({
@@ -180,9 +211,11 @@ const CREATE_TABLES = [
     today_topic TEXT,
     tomorrow_topic TEXT,
     rollover_date TEXT,
+    timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL
   )`,
+  `ALTER TABLE communities ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata'`,
   `CREATE TABLE IF NOT EXISTS members (
     id TEXT PRIMARY KEY,
     community_code VARCHAR(20) NOT NULL REFERENCES communities(code) ON DELETE CASCADE,
@@ -325,16 +358,45 @@ function newToken() {
   return crypto.randomBytes(16).toString('hex');
 }
 
-function todayKey() {
-  return new Date().toISOString().slice(0, 10);
+function todayKey(timeZone = DEFAULT_TIMEZONE, dateInput = new Date()) {
+  const tz = isValidTimezone(timeZone) ? timeZone : DEFAULT_TIMEZONE;
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const year = parts.find((p) => p.type === 'year').value;
+  const month = parts.find((p) => p.type === 'month').value;
+  const day = parts.find((p) => p.type === 'day').value;
+  return `${year}-${month}-${day}`;
 }
 
-function weekKey(d = new Date()) {
-  const utc = d instanceof Date ? d : new Date(d);
-  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
-  const dayNum = (Date.UTC(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate()) - yearStart.getTime()) / 86400000;
-  const wk = Math.ceil((dayNum + yearStart.getUTCDay() + 1) / 7);
-  return `${utc.getUTCFullYear()}-W${String(wk).padStart(2, '0')}`;
+function shiftDateKey(dateStr, deltaDays) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const shifted = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
+}
+
+function weekKey(dateInput = new Date(), timeZone = DEFAULT_TIMEZONE) {
+  const tz = isValidTimezone(timeZone) ? timeZone : DEFAULT_TIMEZONE;
+  const key = typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)
+    ? dateInput
+    : todayKey(tz, dateInput);
+  const [y, m, d] = key.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  const dayNum = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const wk = Math.ceil((((date.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  return `${date.getUTCFullYear()}-W${String(wk).padStart(2, '0')}`;
+}
+
+function isSaturday(timeZone = DEFAULT_TIMEZONE, dateInput = new Date()) {
+  const tz = isValidTimezone(timeZone) ? timeZone : DEFAULT_TIMEZONE;
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  return new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(date) === 'Sat';
 }
 
 function emptyVoteState() {
@@ -362,11 +424,11 @@ function addMemberResult(community, memberId, date, score, total) {
   return true;
 }
 
-function weeklyScore(member) {
-  const wk = weekKey();
+function weeklyScore(member, timeZone = DEFAULT_TIMEZONE) {
+  const wk = weekKey(new Date(), timeZone);
   let t = 0;
   for (const [k, result] of Object.entries(member.results || {})) {
-    if (weekKey(new Date(k)) === wk) t += result.score || 0;
+    if (weekKey(k, timeZone) === wk) t += result.score || 0;
   }
   return t;
 }
@@ -382,6 +444,7 @@ function publicCommunity(community) {
     hostId: community.hostId,
     todayTopic: community.todayTopic || null,
     tomorrowTopic: community.tomorrowTopic || null,
+    timezone: isValidTimezone(community.timezone) ? community.timezone : DEFAULT_TIMEZONE,
     topics: community.topics || [],
     votes: community.votes || {},
     notes: (community.notes || []).map((n) => ({
@@ -452,13 +515,14 @@ async function getCommunityMeta(code) {
       hostId: community.hostId,
       todayTopic: community.todayTopic || null,
       tomorrowTopic: community.tomorrowTopic || null,
-      rolloverDate: community.rolloverDate || todayKey(),
+      rolloverDate: community.rolloverDate || todayKey(community.timezone),
+      timezone: isValidTimezone(community.timezone) ? community.timezone : DEFAULT_TIMEZONE,
       created: Number(community.created),
       updatedAt: Number(community.updatedAt),
     };
   }
   const { rows } = await pool.query(
-    'SELECT code, name, host_id, today_topic, tomorrow_topic, rollover_date, created_at, updated_at FROM communities WHERE code = $1',
+    'SELECT code, name, host_id, today_topic, tomorrow_topic, rollover_date, timezone, created_at, updated_at FROM communities WHERE code = $1',
     [code]
   );
   if (!rows.length) return null;
@@ -470,6 +534,7 @@ async function getCommunityMeta(code) {
     todayTopic: row.today_topic,
     tomorrowTopic: row.tomorrow_topic,
     rolloverDate: row.rollover_date,
+    timezone: isValidTimezone(row.timezone) ? row.timezone : DEFAULT_TIMEZONE,
     created: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -530,6 +595,7 @@ async function getCommunity(code) {
     todayTopic: row.today_topic,
     tomorrowTopic: row.tomorrow_topic,
     rolloverDate: row.rollover_date,
+    timezone: isValidTimezone(row.timezone) ? row.timezone : DEFAULT_TIMEZONE,
     created: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     topics: [],
@@ -647,10 +713,12 @@ async function createCommunity(community) {
     debouncedFileSave();
     return true;
   }
+  const tz = isValidTimezone(community.timezone) ? community.timezone : DEFAULT_TIMEZONE;
+  community.timezone = tz;
   return withTransaction(async (client) => {
     const inserted = await client.query(
-      `INSERT INTO communities(code, name, host_id, today_topic, tomorrow_topic, rollover_date, created_at, updated_at)
-       VALUES($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO communities(code, name, host_id, today_topic, tomorrow_topic, rollover_date, timezone, created_at, updated_at)
+       VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT(code) DO NOTHING`,
       [
         community.code,
@@ -658,7 +726,8 @@ async function createCommunity(community) {
         community.hostId,
         community.todayTopic || null,
         community.tomorrowTopic || null,
-        community.rolloverDate || todayKey(),
+        community.rolloverDate || todayKey(tz),
+        tz,
         now,
         community.updatedAt,
       ]
@@ -693,6 +762,7 @@ async function updateCommunityMeta(code, fields) {
     if (Object.hasOwn(fields, 'todayTopic')) community.todayTopic = fields.todayTopic;
     if (Object.hasOwn(fields, 'tomorrowTopic')) community.tomorrowTopic = fields.tomorrowTopic;
     if (Object.hasOwn(fields, 'rolloverDate')) community.rolloverDate = fields.rolloverDate;
+    if (Object.hasOwn(fields, 'timezone')) community.timezone = fields.timezone;
     community.updatedAt = now;
     debouncedFileSave();
     return true;
@@ -705,6 +775,7 @@ async function updateCommunityMeta(code, fields) {
     todayTopic: 'today_topic',
     tomorrowTopic: 'tomorrow_topic',
     rolloverDate: 'rollover_date',
+    timezone: 'timezone',
   };
   for (const [key, column] of Object.entries(mapping)) {
     if (Object.hasOwn(fields, key)) {
@@ -1126,8 +1197,12 @@ module.exports = {
   isPostgres,
   MAX_ATTACHMENT_BYTES,
   MAX_MEMBERS,
+  DEFAULT_TIMEZONE,
+  isValidTimezone,
   todayKey,
+  shiftDateKey,
   weekKey,
+  isSaturday,
   newCode,
   newId,
   newToken,

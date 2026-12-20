@@ -4,6 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#f6f7f9">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="QuizHive">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" type="image/svg+xml" href="./icon.svg">
+<link rel="apple-touch-icon" href="./icon.svg">
 <title>QuizHive | Daily Community Quizzes</title>
 <script>
 (function () {
@@ -29,10 +36,11 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
+<div id="demo-banner-slot"></div>
 <div class="wrap">
   <header class="site-header" id="site-header">
     <div class="brand-group">
-      <div class="brand-mark" aria-hidden="true">QH</div>
+      <img src="./icon.svg" alt="" class="brand-logo" width="38" height="38">
       <div>
         <div class="brand-name">QuizHive</div>
         <div class="brand-sub" id="brand-sub">Shared daily quizzes for study groups</div>

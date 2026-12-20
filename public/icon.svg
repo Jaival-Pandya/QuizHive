@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="QuizHive">
+  <rect width="128" height="128" rx="28" fill="#0f1218"/>
+  <polygon points="64,18 104,41 104,87 64,110 24,87 24,41" fill="#3f4fd6"/>
+  <polygon points="64,31 92,47 92,81 64,97 36,81 36,47" fill="none" stroke="#eef1f6" stroke-width="5" stroke-linejoin="round"/>
+  <circle cx="64" cy="56" r="10" fill="#45c4b8"/>
+  <rect x="59" y="72" width="10" height="10" rx="3" fill="#eef1f6"/>
+</svg>
